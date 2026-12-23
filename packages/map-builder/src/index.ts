@@ -45,7 +45,7 @@ interface Args {
 }
 
 function parseArgs(argv: string[]): Args {
-  const args: Partial<Args> = { rpfm: 'ws://127.0.0.1:45127/ws', noRpfm: false, terrain: [], terrainHeightScale: 0.7, terrainTextureSize: 512, terrainTextureRepeat: 12, treeLod: 2, treeScale: 1.6, treeTextureSize: 512, settlementScale: 0.4, settlementLod: 0, settlementTextureSize: 512 };
+  const args: Partial<Args> = { rpfm: 'ws://127.0.0.1:45127/ws', noRpfm: false, terrain: [], terrainHeightScale: 0.7, terrainTextureSize: 512, terrainTextureRepeat: 12, treeLod: 2, treeScale: 0.4, treeTextureSize: 512, settlementScale: 0.4, settlementLod: 0, settlementTextureSize: 512 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -145,7 +145,7 @@ function parseArgs(argv: string[]): Args {
   --vegetation <dir>          folder scanned recursively for vegetation *.rigid_model_v2 + base-colour *.dds
                               (fast.pack + models.pack rigidmodels/campaign/vegetation & rocks); requires --terrain
   --tree-lod <n>              vegetation mesh LOD to export (0 = highest detail, default 2)
-  --tree-scale <n>            viewer scale for vegetation instances in viewer units/world unit (default 1.6)
+  --tree-scale <n>            viewer scale for vegetation instances in viewer units/world unit (default 0.4)
   --tree-texture-size <n>     max base-colour texture size in px for vegetation (default 512)
   --startpos <file>           campaign startpos .esf (data.pack → campaigns/<campaign>/startpos_romance.esf):
                               extracts starting faction ownership, region buildings/traits, settlement names and

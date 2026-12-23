@@ -46,7 +46,7 @@ export interface VegetationBuildOptions {
   outDir: string;
   /** LOD index to export (0 = highest detail; falls back to the last LOD). Default 2. */
   lod?: number;
-  /** Viewer scale (viewer units per world unit) stored in the manifest. Default 1.6. */
+  /** Viewer scale (viewer units per world unit) stored in the manifest. Default 0.4 (matches the 0.4 settlement scale so trees sit in proportion to walls and terrain). */
   scale?: number;
   /** Max base-colour texture size in px (only shrinks). Default 512. */
   textureSize?: number;
@@ -143,7 +143,7 @@ function tokenSignature(name: string, dropDigits: boolean): string {
 export function buildVegetation(opts: VegetationBuildOptions): VegetationBuildResult {
   const log = opts.onLog ?? (() => {});
   const lodWanted = opts.lod ?? 2;
-  const scale = opts.scale ?? 1.6;
+  const scale = opts.scale ?? 0.4;
   const textureSize = opts.textureSize ?? 512;
   const magick = opts.magickCommand ?? 'magick';
 

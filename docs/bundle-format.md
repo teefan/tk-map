@@ -568,7 +568,7 @@ Campaign scatter (trees, bamboo, shrubs, rocks, farm foliage) parsed from the ga
   "textures": [ { "index": 0, "file": "vegetation/tex/0_arid_trees_base_colour.webp", "name": "arid_trees_base_colour" }, … ],
   "counts": { "types": 51, "instances": 112319, "trees": 105178, "rocks": 6917, "foliage": 224,
               "vertices": 7482, "triangles": 14694951 },
-  "render": { "scale": 1.6, "lod": 2, "textureSize": 512 },
+  "render": { "scale": 0.4, "lod": 2, "textureSize": 512 },
   "seasonTextures": {                             // optional seasonal base-colour overrides
     "autumn": { "5": 10 }, "harvest": { "5": 10 }, "spring": { "5": 9 },
     "summer": { "1": 8 }, "winter": { "0": 7, "5": 11 }
@@ -579,7 +579,7 @@ Campaign scatter (trees, bamboo, shrubs, rocks, farm foliage) parsed from the ga
 * `counts.instances/trees/rocks/foliage` — scatter instances (trees = 38-byte list records, rocks/shrubs = 22-byte,
   farm foliage/flowers = 34-byte). `counts.vertices` is the model geometry total; `counts.triangles` is the
   rendered total (instances × per-type triangle count at the exported LOD).
-* `render.scale` — viewer units per world unit applied to every instance (uniform scale, default 1.6).
+* `render.scale` — viewer units per world unit applied to every instance (uniform scale, default 0.4 — matches the 0.4× settlement scale so trees stay below walls and do not obscure settlements).
 * `render.lod` — LOD index exported from each model's LOD chain (0 = highest detail; default 2).
 * `render.textureSize` — max size of the converted WebP base-colour textures.
 * `seasonTextures` — optional map `season id → { base texture index → alternate texture index }`.
@@ -808,16 +808,18 @@ Followed by `count` records of 56 bytes, sorted by model index:
 | 0 | u16 | settlementIndex (index into `settlements.json`, gives the anchor cell col/row) |
 | 2 | u16 | modelIndex (index into `TKSM`) |
 | 4 | u32 | reserved |
-| 8 | f32[9] | row-major 3×3 linear part of the local transform |
+| 8 | f32[9] | row-major 3×3 column-vector linear part of the viewer-local transform |
 | 44 | f32[3] | local translation `x, y, z` |
 
-Transforms are stored **relative to the settlement anchor** and in viewer axes. For a layout BMD
-instance with row-major 3×3 `M` and translation `t` (game axes):
+Transforms are stored **relative to the settlement anchor** and in viewer axes, ready to upload
+as a column-vector matrix (`p' = L · p + t`, three.js `Matrix4`). Game BMD affines are row-vector
+(`p' = p · M + t`), so the matrix is transposed when converting axes. For a layout BMD instance
+with row-major 3×3 `M` and translation `t` (game axes):
 
 ```
-S = diag(1, 1, -1)                       # game Z → viewer −Z
+S = diag(1, 1, -1)                        # game Z → viewer −Z
 R = R_y(−rotation)                        # settlement yaw from campaign_settlement_display_settlement_rotations
-linear      = scale · R · S · M · S
+linear      = scale · R · S · Mᵀ · S      # Mᵀ = column-vector form of the game row-vector matrix
 translation = scale · R · S · t
 ```
 
@@ -825,7 +827,7 @@ District / port buildings are parented to a layout **slot anchor**. Both the bui
 the anchor are row-vector affine transforms `p' = p · A + tA` in game axes (the anchor's 4×4 matrix
 stores its linear part in the first 3×4 rows and the translation in the last row, elements 12–14).
 The builder composes `M_total = M_building · M_anchor` (linear `Rb · Ra`,
-translation `tb · Ra + ta`), then applies the same `S · M · S`, settlement yaw and scale formula.
+translation `tb · Ra + ta`), then applies the same `S · Mᵀ · S`, settlement yaw and scale formula.
 The 7 default Nanman palaces use the earth-palace anchor of their layout the same way (the Nanman
 layouts previously centred the palace at a fixed offset; rotated Nanman layouts such as layout C
 now place it correctly). The viewer anchors each instance at the cell centre

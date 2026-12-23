@@ -205,7 +205,7 @@ function resolveGeometry(modelFiles: Map<string, string>, bmdPath: string): { ke
 interface InstanceDraft {
   settlementIndex: number;
   modelKey: string;
-  linear: number[];       // 9 row-major floats, viewer-local (already yawed + scaled)
+  linear: number[];       // 9 row-major floats of column-vector viewer matrix (already yawed + scaled)
   translation: [number, number, number];
   /** Placed through a layout slot anchor (district / port building or default palace). */
   slot?: boolean;
@@ -395,11 +395,12 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
       const placed = anchor
         ? composeGameAffine(inst.linear, inst.translation, anchor.linear, anchor.translation)
         : { linear: inst.linear, translation: inst.translation };
-      // Game → viewer local axes: S * M * S with S = diag(1, 1, -1); t → S t.
+      // Game affines are row-vector (p' = p·M + t), so a column-vector matrix is Mᵀ.
+      // Game → viewer local axes: S · Mᵀ · S with S = diag(1, 1, -1); t → S t.
       const m = placed.linear, t = placed.translation;
-      const mv00 = m[0], mv01 = m[1], mv02 = -m[2];
-      const mv10 = m[3], mv11 = m[4], mv12 = -m[5];
-      const mv20 = -m[6], mv21 = -m[7], mv22 = m[8];
+      const mv00 = m[0], mv01 = m[3], mv02 = -m[6];
+      const mv10 = m[1], mv11 = m[4], mv12 = -m[7];
+      const mv20 = -m[2], mv21 = -m[5], mv22 = m[8];
       const tv0 = t[0], tv1 = t[1], tv2 = -t[2];
       // Apply settlement yaw (viewer R_y) then uniform scale.
       const l00 = (r00 * mv00 + r01 * mv10 + r02 * mv20) * scale;
