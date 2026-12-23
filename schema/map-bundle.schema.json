@@ -165,6 +165,18 @@
         "characters": {
           "type": "integer",
           "minimum": 0
+        },
+        "settlementModels": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "settlementInstances": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "settlementTriangles": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -218,6 +230,9 @@
           },
           {
             "$ref": "#/$defs/vegetationLayer"
+          },
+          {
+            "$ref": "#/$defs/settlements3dLayer"
           }
         ]
       }
@@ -267,6 +282,9 @@
     },
     "vegetation": {
       "$ref": "#/$defs/vegetation"
+    },
+    "settlements3d": {
+      "$ref": "#/$defs/settlements3d"
     }
   },
   "$defs": {
@@ -900,6 +918,137 @@
         },
         "kind": {
           "const": "vegetation"
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "defaultVisible": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
+    "settlements3d": {
+      "type": "object",
+      "required": [
+        "models",
+        "instances",
+        "textures",
+        "counts",
+        "render"
+      ],
+      "properties": {
+        "models": {
+          "type": "string"
+        },
+        "instances": {
+          "type": "string"
+        },
+        "textures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "index",
+              "file",
+              "name"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "file": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": [
+            "models",
+            "parts",
+            "instances",
+            "triangles",
+            "settlements",
+            "skippedInstances"
+          ],
+          "properties": {
+            "models": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "parts": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "instances": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "triangles": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "settlements": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "skippedInstances": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "render": {
+          "type": "object",
+          "required": [
+            "scale",
+            "lod",
+            "textureSize"
+          ],
+          "properties": {
+            "scale": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "lod": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "textureSize": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "settlements3dLayer": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "color",
+        "defaultVisible"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "settlements3d"
         },
         "color": {
           "type": "string",

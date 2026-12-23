@@ -16,9 +16,13 @@ import {
 } from './terrain';
 import { cellDisplayY, cellHeightWorld, gridDisplayY, hasElevation } from './elevation';
 import { loadVegetation, setVegetationSeason, type VegetationLayer } from './vegetation';
+import { loadSettlements3d, type Settlements3dLayer } from './settlements3d';
 
 /** Vegetation scatter is only drawn when zoomed in closer than this camera distance (viewer units). */
 const VEGETATION_MAX_DISTANCE = 1500;
+
+/** 3D settlement models are drawn when the camera is closer than this distance (viewer units). */
+const SETTLEMENTS3D_MAX_DISTANCE = 1800;
 import { LabelLayer, type LabelPoint } from './labels';
 import { Minimap, type MiniCorner } from './minimap';
 
@@ -100,6 +104,7 @@ export class MapViewer {
   private normalMapsEnabled = true;
   private detailEnabled = true;
   private vegetation: VegetationLayer | null = null;
+  private settlements3d: Settlements3dLayer | null = null;
   private readonly hasTerrain: boolean;
   private readonly hasElevation: boolean;
   private readonly gapColour: THREE.Color;
@@ -373,6 +378,7 @@ export class MapViewer {
     if (pins) pins.mesh.visible = visible && on3d;
     if (def.kind === 'points') this.labels.setGroupVisible(def.source, visible);
     if (def.kind === 'vegetation') this.updateVegetationVisibility();
+    if (def.kind === 'settlements3d') this.updateSettlements3dVisibility();
     this.needsOverlay = true;
   }
 
@@ -382,6 +388,14 @@ export class MapViewer {
       this.mode === 'terrain' &&
       (this.layerVisible.get('vegetation') ?? true) &&
       this.controls.getDistance() < VEGETATION_MAX_DISTANCE;
+  }
+
+  private updateSettlements3dVisibility(): void {
+    if (!this.settlements3d) return;
+    this.settlements3d.group.visible =
+      this.mode === 'terrain' &&
+      (this.layerVisible.get('settlements3d') ?? true) &&
+      this.controls.getDistance() < SETTLEMENTS3D_MAX_DISTANCE;
   }
 
   setMode(mode: ViewMode): void {
@@ -396,9 +410,10 @@ export class MapViewer {
           this.opts.callbacks.onBusy?.('Loading 3D terrain…');
           await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
           const anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-          const [layer, veg] = await Promise.all([
+          const [layer, veg, settles] = await Promise.all([
             loadTerrain(this.bundle, { anisotropy }),
             this.bundle.manifest.vegetation ? loadVegetation(this.bundle, anisotropy) : Promise.resolve(null),
+            this.bundle.manifest.settlements3d ? loadSettlements3d(this.bundle, anisotropy) : Promise.resolve(null),
           ]);
           applyTerrainSurfaceMaterials(layer, this.terrainSurface);
           setTerrainColors(layer, this.bundle, this.baseLayer.field, this.baseLayer.palette, this.selectedRegion, this.terrainSurface);
@@ -413,6 +428,11 @@ export class MapViewer {
             veg.group.visible = false;
             this.scene.add(veg.group);
             this.vegetation = veg;
+          }
+          if (settles) {
+            settles.group.visible = false;
+            this.scene.add(settles.group);
+            this.settlements3d = settles;
           }
           this.buildTerrainEdges();
           this.terrainPromise = null;
@@ -465,6 +485,7 @@ export class MapViewer {
     for (const [id, g] of this.pointGroups) g.mesh.visible = on3d && (this.layerVisible.get(id) ?? true);
     if (this.terrain) this.terrain.group.visible = terrain;
     this.updateVegetationVisibility();
+    this.updateSettlements3dVisibility();
     if (this.paperMesh) this.paperMesh.visible = this.mode === 'paper';
     if (terrain) this.renderer.setClearColor(this.gapColour, 1);
     else this.renderer.setClearColor(0x000000, 0);
@@ -793,6 +814,7 @@ export class MapViewer {
       this.controls.update();
     }
     this.updateVegetationVisibility();
+    this.updateSettlements3dVisibility();
     this.renderer.render(this.scene, this.camera);
     if (this.needsOverlay) {
       this.needsOverlay = false;

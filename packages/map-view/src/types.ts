@@ -57,7 +57,16 @@ export interface VegetationLayerDef {
   description?: string;
 }
 
-export type LayerDef = CategoricalLayer | EdgeLayer | PointsLayer | VegetationLayerDef;
+export interface Settlements3dLayerDef {
+  id: string;
+  name: string;
+  kind: 'settlements3d';
+  color: string;
+  defaultVisible: boolean;
+  description?: string;
+}
+
+export type LayerDef = CategoricalLayer | EdgeLayer | PointsLayer | VegetationLayerDef | Settlements3dLayerDef;
 
 export interface VegetationManifest {
   models: string;
@@ -70,6 +79,17 @@ export interface VegetationManifest {
   render: { scale: number; lod: number; textureSize: number };
   /** Optional seasonal overrides: season id → { base texture index: alternate texture index }. */
   seasonTextures?: Record<string, Record<string, number>>;
+}
+
+export interface Settlements3dManifest {
+  models: string;
+  instances: string;
+  textures: Array<{ index: number; file: string; name: string }>;
+  counts: {
+    models: number; parts: number; instances: number; triangles: number;
+    settlements: number; skippedInstances: number;
+  };
+  render: { scale: number; lod: number; textureSize: number };
 }
 
 export interface TerrainTextureLayer {
@@ -176,6 +196,9 @@ export interface MapManifest {
     terrainTriangles?: number;
     vegetationInstances?: number;
     vegetationTypes?: number;
+    settlementModels?: number;
+    settlementInstances?: number;
+    settlementTriangles?: number;
     factions?: number;
     characters?: number;
   };
@@ -191,6 +214,8 @@ export interface MapManifest {
   terrain?: TerrainManifest;
   /** Optional campaign vegetation scatter (trees, rocks, foliage); drawn in Terrain 3D mode. */
   vegetation?: VegetationManifest;
+  /** Optional 3D settlement models (BMD prefab layouts); drawn in Terrain 3D mode. */
+  settlements3d?: Settlements3dManifest;
 }
 
 export interface RegionBuildingInfo {

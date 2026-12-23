@@ -299,3 +299,149 @@ export function parseRmv2Vegetation(buf: Buffer, label = 'vegetation model'): Rm
   }
   return { lods, textures: [...new Set(textures)], vertexFormats, materialIds };
 }
+
+// ---------------------------------------------------------------------------
+// General campaign rigid models (settlement / prop prefabs): RMV2 v8
+// WeightedMaterial parts with the Static (0) or Sway (108 / 12) vertex layout,
+// keeping each material part separate so every part can sample its own base-colour
+// texture (material texture slot id 27). Used by the 3D settlement pipeline.
+// ---------------------------------------------------------------------------
+
+export interface RmvPart {
+  /** Base-colour texture basename (lower-case, e.g. "settlement_wall_stone.dds"). */
+  baseTexture: string;
+  positions: Float32Array; // viewer-local: x east, y up, z south (game z negated), pivot baked in
+  normals: Float32Array;   // viewer-local unit normals
+  uvs: Float32Array;
+  indices: Uint16Array;
+  vertexCount: number;
+  triangleCount: number;
+}
+
+export interface RmvModel {
+  lodCount: number;
+  lodIndex: number;
+  parts: RmvPart[];
+  vertexCount: number;
+  triangleCount: number;
+}
+
+const TEXTURE_SLOT_BASE_COLOUR = 27;
+
+export function parseRmv2Model(buf: Buffer, label = 'rigid_model_v2', lodIndex = 0): RmvModel {
+  if (buf.length < FILE_HEADER_SIZE || buf.toString('latin1', 0, 4) !== 'RMV2') throw new Error(`${label}: not a rigid_model_v2 file`);
+  const version = buf.readUInt32LE(4);
+  if (version !== 7 && version !== 8) throw new Error(`${label}: unsupported version ${version}`);
+  const need = (off: number, len: number, what: string) => {
+    if (off < 0 || len < 0 || off + len > buf.length) throw new Error(`${label}: truncated while reading ${what}`);
+  };
+  const lodCount = buf.readUInt32LE(8);
+  need(FILE_HEADER_SIZE, lodCount * LOD_HEADER_V7_V8_SIZE, 'LOD headers');
+  if (lodCount < 1) return { lodCount: 0, lodIndex: 0, parts: [], vertexCount: 0, triangleCount: 0 };
+  const li = Math.max(0, Math.min(lodCount - 1, lodIndex));
+  const lodOff = FILE_HEADER_SIZE + li * LOD_HEADER_V7_V8_SIZE;
+  const meshCount = buf.readUInt32LE(lodOff);
+  const firstMeshOffset = buf.readUInt32LE(lodOff + 12);
+  const parts: RmvPart[] = [];
+  let off = firstMeshOffset;
+  let totalVerts = 0, totalTris = 0;
+
+  for (let mi = 0; mi < meshCount; mi++) {
+    need(off, COMMON_HEADER_SIZE, 'common header');
+    const modelType = buf.readUInt16LE(off);
+    const sectionSize = buf.readUInt32LE(off + 4);
+    const vertexOffset = buf.readUInt32LE(off + 8);
+    const vertexCount = buf.readUInt32LE(off + 12);
+    const indexOffset = buf.readUInt32LE(off + 16);
+    const indexCount = buf.readUInt32LE(off + 20);
+    const matOff = off + COMMON_HEADER_SIZE;
+    need(matOff, WEIGHTED_MATERIAL_SIZE, 'WeightedMaterial');
+    const vf = buf.readUInt16LE(matOff);
+    const pivotX = buf.readFloatLE(matOff + 548);
+    const pivotY = buf.readFloatLE(matOff + 552);
+    const pivotZ = buf.readFloatLE(matOff + 556);
+    const attachCount = buf.readUInt32LE(matOff + 712);
+    const texCount = buf.readUInt32LE(matOff + 716);
+    const texBase = matOff + WEIGHTED_MATERIAL_SIZE + attachCount * ATTACHMENT_SIZE;
+    need(texBase, texCount * TEXTURE_SIZE, 'material textures');
+    let baseTexture = '';
+    for (let ti = 0; ti < texCount; ti++) {
+      const id = buf.readUInt32LE(texBase + ti * TEXTURE_SIZE);
+      if (id !== TEXTURE_SLOT_BASE_COLOUR) continue;
+      const raw = buf.toString('latin1', texBase + ti * TEXTURE_SIZE + 4, texBase + (ti + 1) * TEXTURE_SIZE);
+      const nul = raw.indexOf('\0');
+      const p = (nul >= 0 ? raw.slice(0, nul) : raw).replace(/\\/g, '/');
+      baseTexture = p.split('/').pop()!.toLowerCase();
+      break;
+    }
+    if (!baseTexture && texCount > 0) {
+      const raw = buf.toString('latin1', texBase + 4, texBase + TEXTURE_SIZE);
+      const nul = raw.indexOf('\0');
+      const p = (nul >= 0 ? raw.slice(0, nul) : raw).replace(/\\/g, '/');
+      baseTexture = p.split('/').pop()!.toLowerCase();
+    }
+    need(off + vertexOffset, vertexCount * 16, 'vertices');
+    need(off + indexOffset, indexCount * 2, 'indices');
+    const stride = vertexCount > 0 ? (indexOffset - vertexOffset) / vertexCount : 0;
+    if (vf !== VF_STATIC && vf !== VF_SWAY && !(vf === 12 && stride === 20)) {
+      throw new Error(`${label}: unsupported vertex format ${vf} (material type ${modelType})`);
+    }
+    const positions = new Float32Array(vertexCount * 3);
+    const normals = new Float32Array(vertexCount * 3);
+    const uvs = new Float32Array(vertexCount * 2);
+    if (vf === VF_STATIC) {
+      if (stride !== 32) throw new Error(`${label}: Static vertex stride ${stride} (expected 32)`);
+      for (let v = 0; v < vertexCount; v++) {
+        const p = off + vertexOffset + v * 32;
+        const w = halfToFloat(buf.readUInt16LE(p + 6));
+        const sc = w !== 0 ? w : 1;
+        positions[v * 3] = (halfToFloat(buf.readUInt16LE(p)) * sc) + pivotX;
+        positions[v * 3 + 1] = (halfToFloat(buf.readUInt16LE(p + 2)) * sc) + pivotY;
+        positions[v * 3 + 2] = -((halfToFloat(buf.readUInt16LE(p + 4)) * sc) + pivotZ);
+        uvs[v * 2] = halfToFloat(buf.readUInt16LE(p + 8));
+        uvs[v * 2 + 1] = halfToFloat(buf.readUInt16LE(p + 10));
+        const bx = buf.readInt8(p + 16) / 127.5 - 1;
+        const by = buf.readInt8(p + 17) / 127.5 - 1;
+        const bz = buf.readInt8(p + 18) / 127.5 - 1;
+        const nx = bz, ny = by, nz = -bx;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        normals[v * 3] = nx / len; normals[v * 3 + 1] = ny / len; normals[v * 3 + 2] = nz / len;
+      }
+    } else {
+      if (stride !== 20) throw new Error(`${label}: Sway vertex stride ${stride} (expected 20)`);
+      for (let v = 0; v < vertexCount; v++) {
+        const p = off + vertexOffset + v * 20;
+        positions[v * 3] = halfToFloat(buf.readUInt16LE(p)) + pivotX;
+        positions[v * 3 + 1] = halfToFloat(buf.readUInt16LE(p + 2)) + pivotY;
+        positions[v * 3 + 2] = -(halfToFloat(buf.readUInt16LE(p + 4)) + pivotZ);
+        uvs[v * 2] = halfToFloat(buf.readUInt16LE(p + 6));
+        uvs[v * 2 + 1] = halfToFloat(buf.readUInt16LE(p + 14));
+        const nx = halfToFloat(buf.readUInt16LE(p + 8));
+        const ny = halfToFloat(buf.readUInt16LE(p + 10));
+        const nz = -halfToFloat(buf.readUInt16LE(p + 12));
+        const len = Math.hypot(nx, ny, nz) || 1;
+        normals[v * 3] = nx / len; normals[v * 3 + 1] = ny / len; normals[v * 3 + 2] = nz / len;
+      }
+    }
+    const usable = Math.floor(indexCount / 3) * 3;
+    const indices = new Uint16Array(usable);
+    for (let i = 0; i < usable; i++) indices[i] = buf.readUInt16LE(off + indexOffset + i * 2);
+    // Flip winding if it disagrees with the stored normals.
+    let dot = 0;
+    for (let t = 0; t < usable; t += 3) {
+      const a = indices[t] * 3, b = indices[t + 1] * 3, c = indices[t + 2] * 3;
+      const ux = positions[b] - positions[a], uy = positions[b + 1] - positions[a + 1], uz = positions[b + 2] - positions[a + 2];
+      const vx = positions[c] - positions[a], vy = positions[c + 1] - positions[a + 1], vz = positions[c + 2] - positions[a + 2];
+      const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+      dot += fx * (normals[a] + normals[b] + normals[c]) + fy * (normals[a + 1] + normals[b + 1] + normals[c + 1]) + fz * (normals[a + 2] + normals[b + 2] + normals[c + 2]);
+    }
+    if (dot < 0) {
+      for (let t = 0; t < usable; t += 3) { const tmp = indices[t + 1]; indices[t + 1] = indices[t + 2]; indices[t + 2] = tmp; }
+    }
+    parts.push({ baseTexture, positions, normals, uvs, indices, vertexCount, triangleCount: usable / 3 });
+    totalVerts += vertexCount; totalTris += usable / 3;
+    if (!sectionSize) break;
+    off += sectionSize;
+  }
+  return { lodCount, lodIndex: li, parts, vertexCount: totalVerts, triangleCount: totalTris };
+}

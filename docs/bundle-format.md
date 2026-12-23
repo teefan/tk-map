@@ -27,6 +27,10 @@ The data side (`packages/map-builder`) knows Total War: THREE KINGDOMS; the rend
     models.bin       per-type merged LOD meshes
     instances.bin    world placement list (x, y, z, type, variant)
     tex/*.webp       base-colour leaf/bark/rock textures with alpha (+ seasonal atlases)
+  settlements/       optional 3D settlement models assembled from the game's BMD prefabs ("TKSM" / "TKSI" v1)
+    models.bin       unique models → material parts (base texture + mesh)
+    instances.bin    placed instances (settlement anchor, model, local 3×3 + translation)
+    tex/*.webp       base-colour settlement textures (stone, plaster, roof tiles, wood, props)
 ```
 
 All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ `[0, width)`,
@@ -42,14 +46,15 @@ All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ 
 | `mapId`, `title`, `game`, `builtAt` | identity / provenance |
 | `source` | `{ hexFile, hexMinorVersion, template, rpfmDb, startpos? }` — where the bundle came from; `startpos: { file, campaign, season }` when built with `--startpos` |
 | `grid` | `{ width, height, layout: "flat-top-odd-q", rowZero: "bottom", size, colSpacing, rowSpacing, oddColOffset }` |
-| `counts` | quick stats for UI (incl. optional `terrainVertices`, `terrainTriangles`, `factions`, `characters`) |
+| `counts` | quick stats for UI (incl. optional `terrainVertices`, `terrainTriangles`, `vegetationInstances`, `vegetationTypes`, `settlementModels`, `settlementInstances`, `settlementTriangles`, `factions`, `characters`) |
 | `files` | names of the sibling data files (incl. optional `factions`, `characters`) |
 | `baseStyles` | ids of the categorical layers eligible as the "base style" selector |
 | `layers` | ordered layer definitions (see below) |
 | `render` | `{ relief: { minHeight, maxHeight }, gap }` — how the renderer turns `relief` into height and shrinks hex tiles for gaps |
 | `raster` | optional `{ overlay?, minimap? }` relative paths |
-| `terrain` | optional 3D terrain block (see [Vegetation](#vegetation-optional) and [Terrain](#terrain-optional)) |
+| `terrain` | optional 3D terrain block (see [Terrain](#terrain-optional)) |
 | `vegetation` | optional scatter block (trees, rocks, farm foliage; drawn in Terrain 3D) |
+| `settlements3d` | optional 3D settlement models block (BMD prefab layouts; drawn in Terrain 3D) |
 
 ### Layer kinds
 
@@ -82,6 +87,10 @@ All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ 
 { "id": "characters", "name": "Notable characters", "kind": "points", "source": "characters",
   "defaultVisible": false, "description": "…",
   "types": [ { "key": "character", "label": "Historical character", "color": "#f2c14e" } ] }
+
+// 7) optional 3D settlement models layer (instanced meshes from manifest.settlements3d; shown in Terrain 3D)
+{ "id": "settlements3d", "name": "Settlement models", "kind": "settlements3d", "color": "#e8c98a",
+  "defaultVisible": true, "description": "…" }
 ```
 
 `field` is one of `ground | climate | attrition | faction`; `edge` is one of `road | river | trade | border`;
@@ -643,6 +652,189 @@ by grouping `*_base_colour.dds` files by their season-stripped name (spring / su
 
 ---
 
+## 3D settlements (optional)
+
+3D campaign settlements assembled from the game's FASTBIN0 `.bmd` prefab layouts. The builder needs
+the RPFM DB (`campaign_settlement_display_*` tables), the startpos (settlement keys + primary
+building levels), `--terrain` and two extracted data folders:
+
+* **prefabs** — `prefabs/campaign/**.bmd` from `fast.pack` and `data.pack` (layout prefabs such as
+  `settlement_layouts/layouts_land/land_layout_a.bmd`, port layouts, `resource_*.bmd`, plus
+  `slot_default_nanman_palace.bmd`). 662 campaign prefabs parse; layout/season variants share the
+  same header schema.
+* **models** — `rigidmodels/campaign/settlements/**` from `fast.pack` and `models.pack`
+  (`.rigid_model_v2` geometry, `.wsmodel` wrappers, `textures/*.dds` base-colour maps).
+
+Extract both folders recursively into one directory and pass it with `--settlement-models <dir>`,
+the prefabs with `--settlement-prefabs <dir>`:
+
+```bash
+# Extract via the RPFM JSON-RPC API (pack.open + files.extract; paths must not be under /tmp
+# because the Flatpak sandbox has a private /tmp):
+#   fast.pack   → rigidmodels/campaign/settlements, prefabs/campaign
+#   models.pack → rigidmodels/campaign/settlements (geometry + textures)
+#   data.pack   → prefabs/campaign  (Nanman layouts, slot_default_nanman_palace.bmd …)
+#
+# Then build the bundle (in addition to the usual terrain/vegetation/startpos flags):
+node packages/map-builder/src/index.ts --hex <map.hex> --out <bundle> \
+  --terrain <global_meshes> --terrain-blend <global_map> --terrain-textures <default> \
+  --trees <trees.campaign_tree_list> --vegetation <dir> --startpos <startpos_romance.esf> \
+  --settlement-models <extracted settlements dir> --settlement-prefabs <extracted prefabs dir>
+```
+
+The builder resolves each land settlement's display prefab through the DB:
+
+1. If the startpos settlement key (`settlement:<region>`) has a layout in
+   `campaign_settlement_display_settlement_layouts`, look up
+   `(layout, primary building level)` in `campaign_settlement_display_settlement_layout_buildings`
+   → `building_model` → `campaign_settlement_display_buildings` (`building_bmd`, `bmd_export_types`).
+   This covers the 68 walled/port/gate capital layouts (e.g. `settlement_level_5;building_level_3` on
+   `land_layout_a.bmd`).
+2. Otherwise resolve the primary building level (e.g. `3k_resource_wood_farms_grain_3`) through
+   `campaign_settlement_display_building_ids` → building model id → `campaign_settlement_display_buildings`
+   (`resource_farm.bmd`, export types `settlement_level_3;building_level_3`).
+
+### manifest.settlements3d
+
+```jsonc
+"settlements3d": {
+  "models": "settlements/models.bin",
+  "instances": "settlements/instances.bin",
+  "textures": [ { "index": 0, "file": "settlements/tex/0_props_basecolour.webp", "name": "props_basecolour" }, … ],
+  "counts": { "models": 190, "parts": 303, "instances": 39612, "triangles": 1817670,
+              "settlements": 187, "skippedInstances": 2263 },
+  "render": { "scale": 0.4, "lod": 0, "textureSize": 512 }
+}
+```
+
+* `counts.settlements` — settlements with at least one exported model (187 of 201 on the 3k_dlc07
+  map: 9 gate passes point at `land_layout_empty.bmd`, which the game does not ship, and 5
+  prefabs/levels select no model from the settlement models folder).
+* `counts.skippedInstances` — selected BMD instances whose model lies outside the settlement models
+  folder (bandit camp tents, BMD trees/rocks/lakes/decals) or had no geometry; they are not exported.
+* `render.scale` — viewer units per prefab unit (`--settlement-scale`, default 0.4 ≈ matches the
+  game's 5×5-cell primary slot footprint for walled cities).
+* `render.lod` — LOD exported from multi-LOD models (`--settlement-lod`, default 0).
+* `render.textureSize` — max WebP base-colour size (`--settlement-texture-size`, default 512; the
+  shipped settlement DDS maps are 256 px).
+
+### settlements/models.bin — "TKSM" v1
+
+Header (32 bytes):
+
+| Offset | Type | Field |
+|---:|---|---|
+| 0 | char[4] | magic `TKSM` |
+| 4 | u16 | version = 1 |
+| 6 | u16 | headerSize = 32 |
+| 8 | u32 | modelCount |
+| 12 | u32 | partCount |
+| 16 | u32 | totalVertexCount |
+| 20 | u32 | totalIndexCount |
+| 24 | u32 | stringBlobOffset |
+| 28 | u32 | stringBlobLength |
+
+`modelCount` model entries (24 bytes each):
+
+| Offset | Type | Field |
+|---:|---|---|
+| 0 | u32 | nameOffset (absolute file offset into the string blob) |
+| 4 | u16 | nameLength |
+| 6 | u16 | partStart (index into the part table) |
+| 8 | u16 | partCount |
+| 10 | u16 | reserved |
+| 12 | u32 | triangleCount (all parts, LOD exported) |
+| 16 | u32 | vertexCount |
+| 20 | u32 | reserved |
+
+`partCount` material-part entries (24 bytes each):
+
+| Offset | Type | Field |
+|---:|---|---|
+| 0 | u16 | textureIndex (into `manifest.settlements3d.textures`) |
+| 2 | u16 | reserved |
+| 4 | u32 | vertexOffset (absolute file offset) |
+| 8 | u32 | vertexCount |
+| 12 | u32 | indexOffset (absolute file offset) |
+| 16 | u32 | indexCount (u16 triangle list) |
+| 20 | u32 | reserved |
+
+Each vertex is 24 bytes — the same layout as `TKVG`: `f32 x, f32 y, f32 z` (model-local viewer
+space: x east, y up, z south = game x, y, −z with the material pivot baked in), `f32 u, f32 v`
+(top-left origin, textures loaded with `flipY = false`), `i8 nx, i8 ny, i8 nz` (normalized `/127`),
+1 pad byte. Each `RMV2` material part becomes its own part entry so it can sample its own
+base-colour texture (material slot id 27). Triangle winding agrees with the stored normals; the
+viewer draws them double-sided.
+
+### settlements/instances.bin — "TKSI" v1
+
+Header (32 bytes): `char[4] "TKSI"`, `u16 version = 1`, `u16 headerSize = 32`, `u32 count`,
+`u32 settlementCount`, `u32 modelCount`, `u32[3] reserved`.
+Followed by `count` records of 56 bytes, sorted by model index:
+
+| Offset | Type | Field |
+|---:|---|---|
+| 0 | u16 | settlementIndex (index into `settlements.json`, gives the anchor cell col/row) |
+| 2 | u16 | modelIndex (index into `TKSM`) |
+| 4 | u32 | reserved |
+| 8 | f32[9] | row-major 3×3 linear part of the local transform |
+| 44 | f32[3] | local translation `x, y, z` |
+
+Transforms are stored **relative to the settlement anchor** and in viewer axes. For a BMD
+instance with row-major 3×3 `M` and translation `t` (game axes):
+
+```
+S = diag(1, 1, -1)                       # game Z → viewer −Z
+R = R_y(−rotation)                        # settlement yaw from campaign_settlement_display_settlement_rotations
+linear      = scale · R · S · M · S
+translation = scale · R · S · (t + offset)
+```
+
+`offset` is `(-2.9, 0, 0)` for the Nanman `slot_default_nanman_palace.bmd` supplement (the Nanman
+layout prefabs only contain fences/terrain pieces; huts, halls and shelters come from the default
+Nanman palace slot prefab centred on the anchor). The viewer places the anchor at the cell centre
+`gridToWorldX(col + 0.5)`, `gridToWorldZ(row + 0.5)` and terrain elevation `cellDisplayY(col, row)`
+from `terrain/heights.bin`.
+
+### BMD prefab records & selection
+
+`FASTBIN0` version 35 prefab layout (see `packages/map-builder/src/bmd.ts`):
+
+* header: `"FASTBIN0"`, `u16 version = 35`, `u16 1`, `f32`, category schema (`u32 categoryCount`,
+  each `u16 id, u16 nameLen, name, u32 valueCount, [u16 len, value]…`: e.g. `building_state` 7
+  values, `building_level` 5, `time_of_day` 2, `settlement_level` 11, `building_subculture` 4), a
+  season code list (`u16 tag`, `u32 count`, `[u16 len, code]…`) and an 83-byte constant block;
+* model path table: `u32 modelCount`, `[u16 len, path]…` (`.rigid_model_v2` / `.wsmodel`); `.wsmodel`
+  references are resolved to the same-basename `.rigid_model_v2`;
+* instance list: `u32 instanceCount`, each record `131 + propertyNameLen` bytes:
+  `u16 20, u16 modelIndex`, 20 bytes of flags/ids, **row-major 3×3 matrix + translation** at +24
+  (12 × f32), flags/ids, `u16 propLen` at +105, property name (`BHM_PARENT` / `BHM_TERRAIN`) at
+  +107, 24 trailing bytes;
+* trailer: slot anchors / terrain material attachments / living-campaign composite scenes (not
+  exported).
+
+The condition mask at record +8 packs enum values as bit fields (bit order matches the category
+string lists stored in the header):
+
+| Bits | Category | Notes |
+|---:|---|---|
+| 0–6 | `building_state` | 0=construction, 1=damaged, 2=destroyed, 3=normal, 4=siege_damaged, 5=siege_destroyed, 6=siege_intact |
+| 7–11 | `building_level` | `building_level_1…5` |
+| 12–13 | `campaign_map_object_type` | ignored for settlement display |
+| 14–15 | `time_of_day` | 0=day, 1=night |
+| 16–26 | `settlement_level` | index into `[0,1,10,2,3,4,5,6,7,8,9]` |
+| 27–29 | `settlement_siege_damage_priority` | high/low/medium (siege escalation masking; all shown in the intact view) |
+
+A zero group is a wildcard. The builder selects instances for `building_normal`, `day`, and the
+prefab's `bmd_export_types` (e.g. `settlement_level_5;building_level_3` → settlement-level bit of
+level 5 and building-level bit of level 3). This yields 192 resolved prefabs → 187 settlements
+with geometry, 39,612 instances, 190 models (303 material parts), 16 base-colour textures
+(724 KB models + 2.17 MB instances) and ≈ 1.82 M triangles on the 3k_dlc07 map; the viewer only
+draws the layer in Terrain 3D mode, when **Settlement models** is enabled and the camera distance
+is below **1800 viewer units**.
+
+---
+
 ## Validation notes
 
 * Every region id in `hexes.region` is either `0xFFFF` or a valid `regions.json` index.
@@ -660,6 +852,10 @@ by grouping `*_base_colour.dds` files by their season-stripped name (spring / su
   `detail.bin` size must match `textures.detail.size`.
 * `vegetation.seasonTextures` keys must be season ids; mapped base and alternate indices must be
   `< textures.length`.
+* `settlements3d.models.bin` magic is `TKSM` v1 with `partStart + partCount ≤ partCount` and
+  u16 indices `< vertexCount`; `settlements3d.instances.bin` magic is `TKSI` v1 with
+  `settlementIndex < settlements.json.length`, `modelIndex < modelCount` and finite matrices.
+* `settlements3d.textures[].index` matches the array index and every `part.textureIndex` is valid.
 * `files.factions` / `files.characters` are either both present (startpos enrichment) or both absent.
   Every `regions[].factionId` is a valid index into `factions.json`; a `factions` layer palette value
   is a faction `id`; `characters[].factionId` is valid, `col`/`row` are inside the grid and

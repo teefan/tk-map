@@ -9,6 +9,10 @@ import { buildTerrain, type TerrainManifestBlock } from './terrain.ts';
 import { buildTerrainTextures } from './terrain-textures.ts';
 import { buildVegetation, type VegetationManifestBlock } from './vegetation.ts';
 import { extractStartpos, type StartposData } from './startpos.ts';
+import {
+  buildSettlements3d, fetchSettlementDisplayDb, type SettlementDisplayDb, type SettlementPlacement,
+  type Settlements3dManifestBlock,
+} from './settlements.ts';
 
 // ------------------------------------------------------------------ CLI args
 
@@ -33,10 +37,15 @@ interface Args {
   treeScale: number;
   treeTextureSize: number;
   startpos?: string;
+  settlementModels?: string;
+  settlementPrefabs?: string;
+  settlementScale: number;
+  settlementLod: number;
+  settlementTextureSize: number;
 }
 
 function parseArgs(argv: string[]): Args {
-  const args: Partial<Args> = { rpfm: 'ws://127.0.0.1:45127/ws', noRpfm: false, terrain: [], terrainHeightScale: 0.7, terrainTextureSize: 512, terrainTextureRepeat: 12, treeLod: 2, treeScale: 1.6, treeTextureSize: 512 };
+  const args: Partial<Args> = { rpfm: 'ws://127.0.0.1:45127/ws', noRpfm: false, terrain: [], terrainHeightScale: 0.7, terrainTextureSize: 512, terrainTextureRepeat: 12, treeLod: 2, treeScale: 1.6, treeTextureSize: 512, settlementScale: 0.4, settlementLod: 0, settlementTextureSize: 512 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -95,6 +104,26 @@ function parseArgs(argv: string[]): Args {
         break;
       }
       case '--startpos': args.startpos = next(); break;
+      case '--settlement-models': args.settlementModels = next(); break;
+      case '--settlement-prefabs': args.settlementPrefabs = next(); break;
+      case '--settlement-scale': {
+        const v = Number(next());
+        if (!Number.isFinite(v) || v <= 0) throw new Error('--settlement-scale needs a positive number');
+        args.settlementScale = v;
+        break;
+      }
+      case '--settlement-lod': {
+        const v = Number(next());
+        if (!Number.isInteger(v) || v < 0 || v > 8) throw new Error('--settlement-lod needs an integer 0..8');
+        args.settlementLod = v;
+        break;
+      }
+      case '--settlement-texture-size': {
+        const v = Number(next());
+        if (!Number.isInteger(v) || v < 32 || v > 1024) throw new Error('--settlement-texture-size needs an integer 32..1024');
+        args.settlementTextureSize = v;
+        break;
+      }
       case '--help': case '-h':
         console.log(`Usage: node src/index.ts --hex <map.hex> --out <bundleDir> [options]
   --rpfm <ws-url>     RPFM server (default ws://127.0.0.1:45127/ws)
@@ -121,7 +150,14 @@ function parseArgs(argv: string[]): Args {
   --startpos <file>           campaign startpos .esf (data.pack → campaigns/<campaign>/startpos_romance.esf):
                               extracts starting faction ownership, region buildings/traits, settlement names and
                               historical characters; adds a Starting factions base style + Notable characters layer.
-                              Startposes are LZMA-compressed and need xz on PATH. Requires RPFM for the DB names.`);
+                              Startposes are LZMA-compressed and need xz on PATH. Requires RPFM for the DB names.
+  --settlement-models <dir>   folder scanned recursively for settlement .rigid_model_v2 models + base-colour .dds
+                              textures (fast.pack + models.pack rigidmodels/campaign/settlements); enables 3D settlements
+  --settlement-prefabs <dir>  folder scanned recursively for campaign .bmd prefabs (fast.pack + data.pack
+                              prefabs/campaign) — required with --settlement-models; also needs --terrain + --startpos
+  --settlement-scale <n>      viewer units per prefab unit for 3D settlements (default 0.4)
+  --settlement-lod <n>        settlement model LOD index to export (0 = highest detail, default 0)
+  --settlement-texture-size <n> max base-colour texture size in px for settlements (default 512)`);
         process.exit(0);
       default:
         throw new Error(`Unknown argument: ${a}`);
@@ -167,6 +203,7 @@ interface DbBundle {
   buildingLoc: Map<string, string>;
   namesLoc: Map<string, string>;
   settlementLoc: Map<string, string>;
+  settlementDisplay: SettlementDisplayDb;
 }
 
 export interface RegionBuildingOut {
@@ -283,6 +320,8 @@ async function loadDb(rpfmUrl: string, mapName: string): Promise<DbBundle> {
       client.fetchTable('text/db/effect_bundles__.loc'),
       client.fetchTable('text/db/cultures_subcultures__.loc'),
     ]);
+
+    const settlementDisplay = await fetchSettlementDisplayDb(client);
 
     const regionColours = new Map<string, string>();
     for (const r of regionRows.rows) {
@@ -439,6 +478,7 @@ async function loadDb(rpfmUrl: string, mapName: string): Promise<DbBundle> {
     return {
       regionColours, regionToProvince, regionLoc, provinceLoc, aoiTitle, aoiDesc, mapRegions, mapAois,
       factions, factionGroups, regionTraits, buildingLevels, buildingVariants, buildingLoc, namesLoc, settlementLoc,
+      settlementDisplay,
     };
   } finally {
     client.close();
@@ -752,7 +792,7 @@ async function main() {
     try {
       console.log(`Connecting to RPFM at ${args.rpfm} ...`);
       db = await loadDb(args.rpfm, hex.campaignMapName);
-      console.log(`  DB loaded: ${db.regionColours.size} region colours, ${db.regionLoc.size} region names, ${db.provinceLoc.size} province names, ${db.aoiTitle.size} AOI titles, ${db.factions.size} factions, ${db.mapRegions?.size ?? 0} map regions, ${db.mapAois?.size ?? 0} map AOIs`);
+      console.log(`  DB loaded: ${db.regionColours.size} region colours, ${db.regionLoc.size} region names, ${db.provinceLoc.size} province names, ${db.aoiTitle.size} AOI titles, ${db.factions.size} factions, ${db.mapRegions?.size ?? 0} map regions, ${db.mapAois?.size ?? 0} map AOIs, ${db.settlementDisplay.displayBuildings.size} settlement display prefabs`);
     } catch (e) {
       console.warn(`  WARN: RPFM unavailable (${(e as Error).message}). Building without DB names/colours.`);
     }
@@ -768,6 +808,7 @@ async function main() {
   let startpos: StartposData | null = null;
   let factions: FactionOut[] = [];
   let characters: CharacterOut[] = [];
+  let settlementPlacements: SettlementPlacement[] = [];
   if (args.startpos) {
     if (!db) throw new Error('--startpos requires the RPFM game database (remove --no-rpfm and make sure RPFM is running).');
     console.log(`Reading startpos ${resolve(args.startpos)} ...`);
@@ -776,6 +817,20 @@ async function main() {
     const world = buildWorldEnrichment(startpos, db, hex, regions, settlements);
     factions = world.factions;
     characters = world.characters;
+    const spRegionByKey = new Map(startpos.regions.map((r) => [r.key, r]));
+    settlementPlacements = settlements.flatMap((s, idx) => {
+      if (s.type !== 'settlement') return [];
+      const reg = regions[s.regionId];
+      const sp = reg ? spRegionByKey.get(reg.key) : undefined;
+      const primary = sp?.slots.find((sl) => sl.type === 'primary' && sl.buildingLevelKey)?.buildingLevelKey ?? null;
+      return [{
+        settlementIndex: idx,
+        settlementKey: sp?.settlementKey ?? null,
+        regionKey: reg?.key ?? s.regionKey,
+        primaryBuilding: primary,
+        col: s.col, row: s.row,
+      }];
+    });
     const buildingCount = regions.reduce((n, r) => n + (r.buildings?.length ?? 0), 0);
     const traitCount = regions.reduce((n, r) => n + (r.traits?.length ?? 0), 0);
     console.log(`  startpos ${startpos.campaignKey ?? '?'}${startpos.season ? ` (${startpos.season})` : ''}: ${factions.length} factions, ${Object.keys(startpos.ownerships).length} owned regions, ${buildingCount} buildings, ${traitCount} region traits, ${characters.length} historical characters on map  [${Date.now() - t0} ms]`);
@@ -903,6 +958,29 @@ async function main() {
     vegetationBlock = veg.manifest;
   }
 
+  // 3D settlement models (optional, requires terrain + startpos + RPFM display tables)
+  let settlements3dBlock: Settlements3dManifestBlock | undefined;
+  if (args.settlementModels !== undefined || args.settlementPrefabs !== undefined) {
+    if (args.settlementModels === undefined || args.settlementPrefabs === undefined) {
+      throw new Error('--settlement-models and --settlement-prefabs must be given together');
+    }
+    if (!terrainBlock) throw new Error('--settlement-models/--settlement-prefabs require --terrain');
+    if (!startpos || !db) throw new Error('--settlement-models/--settlement-prefabs require --startpos and the RPFM game database');
+    console.log('Building 3D settlement models ...');
+    const s3d = buildSettlements3d({
+      outDir,
+      modelsDir: resolve(args.settlementModels),
+      prefabsDir: resolve(args.settlementPrefabs),
+      placements: settlementPlacements,
+      displayDb: db.settlementDisplay,
+      scale: args.settlementScale,
+      lod: args.settlementLod,
+      textureSize: args.settlementTextureSize,
+      onLog: (msg) => console.log(msg),
+    });
+    settlements3dBlock = s3d.manifest;
+  }
+
   const mapId = args.mapId ?? hex.campaignMapName;
   const manifest = {
     schemaVersion: 1,
@@ -948,6 +1026,11 @@ async function main() {
         vegetationInstances: vegetationBlock.counts.instances,
         vegetationTypes: vegetationBlock.counts.types,
       } : {}),
+      ...(settlements3dBlock ? {
+        settlementModels: settlements3dBlock.counts.models,
+        settlementInstances: settlements3dBlock.counts.instances,
+        settlementTriangles: settlements3dBlock.counts.triangles,
+      } : {}),
       ...(factions.length ? { factions: factions.length, characters: characters.length } : {}),
     },
     files: {
@@ -972,11 +1055,15 @@ async function main() {
       ...(vegetationBlock ? [
         { id: 'vegetation', name: 'Trees & rocks', kind: 'vegetation', color: '#8fce5a', defaultVisible: true, description: 'Campaign tree, bamboo, shrub, rock and farm-foliage scatter from trees.campaign_tree_list (shown in Terrain 3D).' },
       ] : []),
+      ...(settlements3dBlock ? [
+        { id: 'settlements3d', name: 'Settlement models', kind: 'settlements3d', color: '#e8c98a', defaultVisible: true, description: '3D settlement models (walls, gates, towers, palaces, ports and resource sites) assembled from the game\'s BMD prefab layouts (shown in Terrain 3D).' },
+      ] : []),
     ],
     render: { relief: { minHeight: 0.07, maxHeight: 0.52 }, gap: 0.965 },
     raster: overlay || minimap ? { ...(overlay ? { overlay } : {}), ...(minimap ? { minimap } : {}) } : undefined,
     ...(terrainBlock ? { terrain: terrainBlock } : {}),
     ...(vegetationBlock ? { vegetation: vegetationBlock } : {}),
+    ...(settlements3dBlock ? { settlements3d: settlements3dBlock } : {}),
   };
   writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
@@ -993,6 +1080,12 @@ async function main() {
   }
   if (overlay) console.log(`  raster/overlay.webp`);
   if (minimap) console.log(`  raster/minimap.webp`);
+  if (settlements3dBlock) {
+    const s3 = settlements3dBlock;
+    console.log(`  settlements/models.bin    ${kb(statSync(join(outDir, 'settlements', 'models.bin')).size)}  (${s3.counts.models} models, ${s3.counts.parts} parts)`);
+    console.log(`  settlements/instances.bin ${kb(statSync(join(outDir, 'settlements', 'instances.bin')).size)}  (${s3.counts.instances.toLocaleString()} instances across ${s3.counts.settlements} settlements, ${s3.counts.triangles.toLocaleString()} tris)`);
+    console.log(`  settlements/tex/          ${s3.textures.length} base-colour textures`);
+  }
   if (terrainBlock) {
     console.log(`  terrain/meshes.bin  ${kb(statSync(join(outDir, 'terrain', 'meshes.bin')).size)}  (${terrainBlock.counts.meshes} meshes, ${terrainBlock.counts.vertices.toLocaleString()} verts, ${terrainBlock.counts.triangles.toLocaleString()} tris)`);
     console.log(`  terrain/heights.bin ${kb(statSync(join(outDir, 'terrain', 'heights.bin')).size)}  (${hex.width}×${hex.height} elevation raster)`);

@@ -228,7 +228,7 @@ async function boot(): Promise<void> {
 
   const overlayEl = $('#layer-options');
   overlayEl.innerHTML = m.layers.filter((l) => l.kind !== 'hex-categorical').map((l) => {
-    const swatch = l.kind === 'hex-edge' || l.kind === 'vegetation' ? l.color : (l.types[0]?.color ?? '#888888');
+    const swatch = l.kind === 'hex-edge' || l.kind === 'vegetation' || l.kind === 'settlements3d' ? l.color : (l.types[0]?.color ?? '#888888');
     return `<label class="option" title="${esc(l.description ?? '')}">
       <input type="checkbox" data-layer="${esc(l.id)}" ${l.defaultVisible ? 'checked' : ''}>
       <span class="swatch" style="background:${esc(swatch)}"></span>
@@ -432,6 +432,7 @@ function emptyInspectorHtml(bundle: Bundle): string {
     ${m.terrain?.textures?.snow ? `<dt>Snow seasons</dt><dd>${m.terrain.textures.snow.counts.seasons} masks (${m.terrain.textures.snow.counts.width}×${m.terrain.textures.snow.counts.height}, ${m.terrain.textures.snow.counts.texelsPerCell}/cell) + ${m.terrain.textures.snow.counts.albedoSize}px albedo</dd>` : ''}
     ${m.terrain?.textures?.detail ? `<dt>Detail tile</dt><dd>${m.terrain.textures.detail.size}px macro overlay · repeat ${m.terrain.textures.detail.tileRepeat} world units</dd>` : ''}
     ${m.vegetation ? `<dt>Vegetation</dt><dd>${m.vegetation.counts.instances.toLocaleString()} instances (${m.vegetation.counts.trees.toLocaleString()} trees · ${m.vegetation.counts.rocks.toLocaleString()} rocks/shrubs · ${m.vegetation.counts.foliage} foliage) · ${m.vegetation.counts.types} model types · ${m.vegetation.counts.triangles.toLocaleString()} tris (LOD ${m.vegetation.render.lod})${m.vegetation.seasonTextures ? ` · seasonal atlases: ${esc(Object.keys(m.vegetation.seasonTextures).join(', '))}` : ''}</dd>` : ''}
+    ${m.settlements3d ? `<dt>Settlement models</dt><dd>${m.settlements3d.counts.instances.toLocaleString()} instances across ${m.settlements3d.counts.settlements} settlements · ${m.settlements3d.counts.models} models / ${m.settlements3d.counts.parts} parts · ${m.settlements3d.counts.triangles.toLocaleString()} tris · ${m.settlements3d.textures.length} textures</dd>` : ''}
     ${m.counts.factions ? `<dt>Starting factions</dt><dd>${m.counts.factions} factions owning ${bundle.regions.filter((r) => r.factionId !== undefined).length} regions · ${(m.counts.characters ?? 0).toLocaleString()} historical characters on map · ${bundle.regions.reduce((n, r) => n + (r.buildings?.length ?? 0), 0)} buildings</dd>` : ''}
     <dt>Template</dt><dd>${esc(m.source.hexFile)} (minor ${esc(m.source.hexMinorVersion)})</dd>
   </dl>`;
