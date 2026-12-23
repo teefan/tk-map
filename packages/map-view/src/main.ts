@@ -230,9 +230,13 @@ async function boot(): Promise<void> {
   if (surfaceGroup && surfaceEl) {
     if (hasTex) {
       surfaceGroup.hidden = false;
-      if (m.terrain?.textures) {
-        const tx = m.terrain.textures;
-        $('#surface-meta').textContent = `${tx.counts.layers} game textures · ${tx.counts.size}px · blended per ${tx.blendTexelsPerCell}/cell`;
+      const tx = m.terrain?.textures;
+      if (tx) {
+        const bits = [`${tx.counts.layers} game textures`, `${tx.counts.size}px`, `blended per ${tx.blendTexelsPerCell}/cell`];
+        if (tx.material) bits.push('normal + roughness');
+        if (tx.snow) bits.push(`${tx.snow.counts.seasons} snow seasons`);
+        if (tx.detail) bits.push('detail tile');
+        $('#surface-meta').textContent = bits.join(' · ');
       }
       surfaceEl.addEventListener('click', (e) => {
         const btn = (e.target as HTMLElement).closest('button[data-surface]') as HTMLButtonElement | null;
@@ -240,6 +244,39 @@ async function boot(): Promise<void> {
         viewer.setTerrainSurface(btn.dataset.surface as TerrainSurface);
         $$('#surface-options button').forEach((b) => b.classList.toggle('active', b === btn));
       });
+
+      // Season selector (snow masks + seasonal tree textures) and material toggles.
+      const seasonRow = $('#season-row');
+      const seasonSelect = $('#season-select') as HTMLSelectElement | null;
+      const normalRow = $('#opt-normal-row');
+      const normalInput = $('#opt-normal') as HTMLInputElement | null;
+      const detailRow = $('#opt-detail-row');
+      const detailInput = $('#opt-detail') as HTMLInputElement | null;
+      let anyControl = false;
+      const seasons: Array<{ id: string; name: string }> = tx?.snow?.seasons?.length
+        ? tx.snow.seasons.map((s) => ({ id: s.id, name: s.name }))
+        : (m.vegetation?.seasonTextures
+          ? [{ id: 'default', name: 'Default' }, ...Object.keys(m.vegetation.seasonTextures).map((id) => ({ id, name: id.charAt(0).toUpperCase() + id.slice(1) }))]
+          : []);
+      if (seasonRow && seasonSelect && seasons.length > 1) {
+        seasonSelect.innerHTML = seasons.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+        seasonSelect.value = tx?.snow?.defaultSeason ?? 'default';
+        seasonSelect.addEventListener('change', () => viewer.setSeason(seasonSelect.value));
+        seasonRow.hidden = false;
+        anyControl = true;
+      }
+      if (normalRow && normalInput && tx?.material) {
+        normalInput.addEventListener('change', () => viewer.setNormalMaps(normalInput.checked));
+        normalRow.hidden = false;
+        anyControl = true;
+      }
+      if (detailRow && detailInput && tx?.detail) {
+        detailInput.addEventListener('change', () => viewer.setDetail(detailInput.checked));
+        detailRow.hidden = false;
+        anyControl = true;
+      }
+      const matBox = $('#terrain-material');
+      if (matBox) matBox.hidden = !anyControl;
     } else {
       surfaceGroup.hidden = true;
     }
@@ -356,7 +393,10 @@ function emptyInspectorHtml(bundle: Bundle): string {
     <dt>AOIs</dt><dd>${m.counts.areasOfInterest} painted areas</dd>
     ${m.terrain ? `<dt>3D terrain</dt><dd>${m.terrain.counts.meshes} meshes (${m.terrain.counts.landMeshes} land · ${m.terrain.counts.seaMeshes} sea · ${m.terrain.counts.waterMeshes} rivers) · ${m.terrain.counts.vertices.toLocaleString()} verts · ${m.terrain.counts.triangles.toLocaleString()} tris</dd>` : ''}
     ${m.terrain?.textures ? `<dt>Terrain textures</dt><dd>${m.terrain.textures.counts.layers} game base-colour layers (${m.terrain.textures.counts.size}px, ${m.terrain.textures.counts.usedLayers} used) · blend ${m.terrain.textures.counts.blendWidth}×${m.terrain.textures.counts.blendHeight} · repeat ${m.terrain.textures.tileRepeat} world units</dd>` : ''}
-    ${m.vegetation ? `<dt>Vegetation</dt><dd>${m.vegetation.counts.instances.toLocaleString()} instances (${m.vegetation.counts.trees.toLocaleString()} trees · ${m.vegetation.counts.rocks.toLocaleString()} rocks/shrubs · ${m.vegetation.counts.foliage} foliage) · ${m.vegetation.counts.types} model types · ${m.vegetation.counts.triangles.toLocaleString()} tris (LOD ${m.vegetation.render.lod})</dd>` : ''}
+    ${m.terrain?.textures?.material ? `<dt>Material maps</dt><dd>${m.terrain.textures.material.counts.layers} packed normal + roughness + occlusion layers (${m.terrain.textures.material.counts.size}px)</dd>` : ''}
+    ${m.terrain?.textures?.snow ? `<dt>Snow seasons</dt><dd>${m.terrain.textures.snow.counts.seasons} masks (${m.terrain.textures.snow.counts.width}×${m.terrain.textures.snow.counts.height}, ${m.terrain.textures.snow.counts.texelsPerCell}/cell) + ${m.terrain.textures.snow.counts.albedoSize}px albedo</dd>` : ''}
+    ${m.terrain?.textures?.detail ? `<dt>Detail tile</dt><dd>${m.terrain.textures.detail.size}px macro overlay · repeat ${m.terrain.textures.detail.tileRepeat} world units</dd>` : ''}
+    ${m.vegetation ? `<dt>Vegetation</dt><dd>${m.vegetation.counts.instances.toLocaleString()} instances (${m.vegetation.counts.trees.toLocaleString()} trees · ${m.vegetation.counts.rocks.toLocaleString()} rocks/shrubs · ${m.vegetation.counts.foliage} foliage) · ${m.vegetation.counts.types} model types · ${m.vegetation.counts.triangles.toLocaleString()} tris (LOD ${m.vegetation.render.lod})${m.vegetation.seasonTextures ? ` · seasonal atlases: ${esc(Object.keys(m.vegetation.seasonTextures).join(', '))}` : ''}</dd>` : ''}
     <dt>Template</dt><dd>${esc(m.source.hexFile)} (minor ${esc(m.source.hexMinorVersion)})</dd>
   </dl>`;
 }

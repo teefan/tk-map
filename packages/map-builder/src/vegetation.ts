@@ -69,6 +69,8 @@ export interface VegetationManifestBlock {
     vertices: number; triangles: number;
   };
   render: { scale: number; lod: number; textureSize: number };
+  /** Optional seasonal base-colour overrides: season id → { baseTextureIndex: alternateTextureIndex }. */
+  seasonTextures?: Record<string, Record<string, number>>;
 }
 
 export interface VegetationBuildResult {
@@ -220,6 +222,58 @@ export function buildVegetation(opts: VegetationBuildOptions): VegetationBuildRe
   const types = [...typeByName.values()].sort((a, b) => a.name.localeCompare(b.name));
   const typeIndex = new Map(types.map((t, i) => [t.name, i]));
   textureNames.sort();
+  const baseTextureCount = textureNames.length;
+
+  // ---------------------------------------------------------------- seasonal base-colour variants
+  // The game ships alternate base-colour atlases (spring / summer / autumn / harvest / winter)
+  // next to the default set, e.g. `temperate_trees_winter_base_colour.dds`. Group all DDS files
+  // by their season-stripped canonical name and add the variants that differ from the base
+  // texture picked by the models. `default` (no season) always uses the base texture.
+  const SEASONS = ['spring', 'summer', 'autumn', 'harvest', 'winter'] as const;
+  const SEASON_IDS = new Set<string>(SEASONS);
+  const seasonalKey = (file: string): { key: string; season: string | null } | null => {
+    const suffix = '_base_colour.dds';
+    if (!file.endsWith(suffix)) return null;
+    const parts = file.slice(0, -suffix.length).split('_');
+    let season: string | null = null;
+    const rest: string[] = [];
+    for (const part of parts) {
+      if (!season && SEASON_IDS.has(part)) season = part;
+      else rest.push(part);
+    }
+    return { key: rest.join('_'), season };
+  };
+  const variantsByKey = new Map<string, Map<string, string>>();
+  for (const file of ddsFiles.keys()) {
+    const parsed = seasonalKey(file);
+    if (!parsed) continue;
+    const group = variantsByKey.get(parsed.key) ?? new Map<string, string>();
+    group.set(parsed.season ?? 'base', file);
+    variantsByKey.set(parsed.key, group);
+  }
+  const seasonOverrides: Record<string, Record<string, number>> = {};
+  for (let bi = 0; bi < baseTextureCount; bi++) {
+    const baseFile = textureNames[bi];
+    const parsed = seasonalKey(baseFile);
+    if (!parsed) continue;
+    const group = variantsByKey.get(parsed.key);
+    if (!group || group.size <= 1) continue;
+    for (const season of SEASONS) {
+      // Harvest has no dedicated tree atlas; the game reuses the autumn foliage.
+      const candidate = group.get(season) ?? (season === 'harvest' ? group.get('autumn') : undefined);
+      if (!candidate || candidate === baseFile) continue;
+      let altIndex = textureNames.indexOf(candidate);
+      if (altIndex < 0) { altIndex = textureNames.length; textureNames.push(candidate); }
+      (seasonOverrides[season] ??= {})[String(bi)] = altIndex;
+    }
+  }
+  const seasonTextures = Object.keys(seasonOverrides).length
+    ? Object.fromEntries(Object.keys(seasonOverrides).sort().map((s) => [s, seasonOverrides[s]]))
+    : undefined;
+  if (seasonTextures) {
+    const altCount = textureNames.length - baseTextureCount;
+    log(`  vegetation seasons: ${Object.keys(seasonTextures).join(', ')} → ${altCount} alternate base-colour atlas${altCount === 1 ? '' : 'es'}`);
+  }
   const texIndex = new Map(textureNames.map((t, i) => [t, i]));
 
   // ---------------------------------------------------------------- convert textures (WebP, alpha kept)
@@ -348,8 +402,9 @@ export function buildVegetation(opts: VegetationBuildOptions): VegetationBuildRe
       vertices: totalVerts, triangles,
     },
     render: { scale, lod: lodWanted, textureSize },
+    ...(seasonTextures ? { seasonTextures } : {}),
   };
   const stats = { instances: instances.length, types: types.length, triangles, instancesOutsideTerrain: 0 };
-  log(`  vegetation: ${types.length} types, ${instances.length} instances (${kindCounts[0]} trees, ${kindCounts[1]} rocks/shrubs, ${kindCounts[2]} foliage/flowers), LOD ${lodWanted}, ${triangles.toLocaleString()} triangles, ${textureRefs.length} textures`);
+  log(`  vegetation: ${types.length} types, ${instances.length} instances (${kindCounts[0]} trees, ${kindCounts[1]} rocks/shrubs, ${kindCounts[2]} foliage/flowers), LOD ${lodWanted}, ${triangles.toLocaleString()} triangles, ${textureRefs.length} textures${seasonTextures ? ` (${Object.keys(seasonTextures).join('/')} variants)` : ''}`);
   return { manifest, stats };
 }

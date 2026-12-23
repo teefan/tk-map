@@ -476,6 +476,9 @@ async function main() {
       mkdirSync(join(outDir, 'terrain', 'textures'), { recursive: true });
       writeFileSync(join(outDir, 'terrain', 'textures', 'albedo.bin'), textures.albedoBin);
       writeFileSync(join(outDir, 'terrain', 'textures', 'blend.bin'), textures.blendBin);
+      if (textures.materialBin) writeFileSync(join(outDir, 'terrain', 'textures', 'material.bin'), textures.materialBin);
+      if (textures.snowBin) writeFileSync(join(outDir, 'terrain', 'textures', 'snow.bin'), textures.snowBin);
+      if (textures.detailBin) writeFileSync(join(outDir, 'terrain', 'textures', 'detail.bin'), textures.detailBin);
       terrainBlock.textures = textures.manifest;
       console.log(`  textures built in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
     }
@@ -581,6 +584,9 @@ async function main() {
       const t = terrainBlock.textures;
       console.log(`  terrain/textures/albedo.bin ${kb(statSync(join(outDir, 'terrain', 'textures', 'albedo.bin')).size)}  (${t.counts.layers} layers × ${t.counts.size}px RGBA, ${t.counts.usedLayers} used)`);
       console.log(`  terrain/textures/blend.bin  ${kb(statSync(join(outDir, 'terrain', 'textures', 'blend.bin')).size)}  (${t.counts.blendWidth}×${t.counts.blendHeight} layer indices, ${t.blendTexelsPerCell} texels/cell)`);
+      if (t.material) console.log(`  terrain/textures/material.bin ${kb(statSync(join(outDir, 'terrain', 'textures', 'material.bin')).size)}  (${t.material.counts.layers} layers × ${t.material.counts.size}px normal XY + roughness + occlusion)`);
+      if (t.snow) console.log(`  terrain/textures/snow.bin     ${kb(statSync(join(outDir, 'terrain', 'textures', 'snow.bin')).size)}  (${t.snow.counts.seasons} seasonal ${t.snow.counts.width}×${t.snow.counts.height} masks + ${t.snow.counts.albedoSize}px snow albedo)`);
+      if (t.detail) console.log(`  terrain/textures/detail.bin   ${kb(statSync(join(outDir, 'terrain', 'textures', 'detail.bin')).size)}  (${t.detail.size}px R8 macro tile, repeat ${t.detail.tileRepeat} world units)`);
     }
   }
   if (vegetationBlock) {

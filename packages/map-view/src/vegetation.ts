@@ -24,10 +24,25 @@ export const VEG_KIND_FOLIAGE = 2;
 export interface VegetationLayer {
   group: THREE.Group;
   meshes: THREE.InstancedMesh[];
+  materials: THREE.MeshStandardMaterial[];
+  /** Per-mesh base texture index, used to apply seasonal texture overrides. */
+  meshTextures: Array<{ mesh: THREE.InstancedMesh; baseTex: number }>;
+  seasonTextures: Record<string, Record<string, number>> | null;
+  season: string;
   instances: number;
   triangles: number;
   /** Names of the model types (debug / stats). */
   typeNames: string[];
+}
+
+/** Switches every vegetation mesh to its seasonal base-colour texture (falls back to base). */
+export function setVegetationSeason(veg: VegetationLayer, seasonId: string): void {
+  const overrides = veg.seasonTextures?.[seasonId];
+  for (const { mesh, baseTex } of veg.meshTextures) {
+    const alt = overrides?.[String(baseTex)];
+    mesh.material = veg.materials[alt ?? baseTex] ?? veg.materials[baseTex] ?? veg.materials[0];
+  }
+  veg.season = seasonId;
 }
 
 function hash01(n: number): number {
@@ -125,6 +140,7 @@ export async function loadVegetation(bundle: Bundle, anisotropy = 1): Promise<Ve
   const group = new THREE.Group();
   group.name = 'vegetation';
   const meshes: THREE.InstancedMesh[] = [];
+  const meshTextures: Array<{ mesh: THREE.InstancedMesh; baseTex: number }> = [];
   const typeNames: string[] = [];
   const dummy = new THREE.Object3D();
   let renderedInstances = 0, renderedTris = 0;
@@ -176,10 +192,17 @@ export async function loadVegetation(bundle: Bundle, anisotropy = 1): Promise<Ve
     mesh.name = `vegetation:${def.name}`;
     group.add(mesh);
     meshes.push(mesh);
+    meshTextures.push({ mesh, baseTex: def.tex });
     typeNames.push(def.name);
     renderedInstances += count;
     renderedTris += count * (def.ic / 3);
   }
 
-  return { group, meshes, instances: renderedInstances, triangles: renderedTris, typeNames };
+  const layer: VegetationLayer = {
+    group, meshes, materials, meshTextures,
+    seasonTextures: v.seasonTextures ?? null,
+    season: 'default',
+    instances: renderedInstances, triangles: renderedTris, typeNames,
+  };
+  return layer;
 }

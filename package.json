@@ -1,8 +1,8 @@
 {
   "name": "tk-map",
   "private": true,
-  "version": "0.4.0",
-  "description": "Data-driven 3D map viewer for Total War: THREE KINGDOMS — map bundle builder + three.js renderer",
+  "version": "0.5.0",
+  "description": "Data-driven 3D map viewer for Total War: THREE KINGDOMS \u2014 map bundle builder + three.js renderer",
   "license": "MIT",
   "workspaces": [
     "packages/*"

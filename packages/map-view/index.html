@@ -36,6 +36,16 @@
             <button type="button" data-surface="colors" title="Colour the terrain from the active data layer">Layer colours</button>
           </div>
           <div class="group-note" id="surface-meta"></div>
+          <div id="terrain-material" class="terrain-material" hidden>
+            <label class="field-row" id="season-row" for="season-select" hidden>
+              <span>Season</span>
+              <select id="season-select" title="Seasonal snow cover and tree foliage"></select>
+            </label>
+            <div class="toggle-row">
+              <label class="toggle-chip" id="opt-normal-row" hidden title="Packed normal, roughness and occlusion maps from the game"><input type="checkbox" id="opt-normal" checked><span>Normal &amp; roughness</span></label>
+              <label class="toggle-chip" id="opt-detail-row" hidden title="Macro-detail overlay to break up tiling"><input type="checkbox" id="opt-detail" checked><span>Detail overlay</span></label>
+            </div>
+          </div>
         </section>
         <section class="group legend-group">
           <div class="group-title">Legend</div>

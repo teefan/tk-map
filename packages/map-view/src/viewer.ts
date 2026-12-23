@@ -9,9 +9,13 @@ import {
 import { HexBoard } from './hexboard';
 import { buildEdgeGeometry, buildEdgeLayer } from './edges';
 import { buildPoints, placePointGroup, type PointGroup } from './points';
-import { applyTerrainSurfaceMaterials, loadTerrain, setTerrainColors, type TerrainLayer, type TerrainSurface } from './terrain';
+import {
+  applyTerrainSurfaceMaterials, loadTerrain, setTerrainColors, setTerrainSeason,
+  setTerrainNormalMaps as applyTerrainNormalMaps, setTerrainDetail as applyTerrainDetail,
+  type TerrainLayer, type TerrainSurface,
+} from './terrain';
 import { cellDisplayY, cellHeightWorld, gridDisplayY, hasElevation } from './elevation';
-import { loadVegetation, type VegetationLayer } from './vegetation';
+import { loadVegetation, setVegetationSeason, type VegetationLayer } from './vegetation';
 
 /** Vegetation scatter is only drawn when zoomed in closer than this camera distance (viewer units). */
 const VEGETATION_MAX_DISTANCE = 1500;
@@ -87,6 +91,9 @@ export class MapViewer {
   private terrain: TerrainLayer | null = null;
   private terrainPromise: Promise<void> | null = null;
   private terrainSurface: TerrainSurface = 'colors';
+  private season: string;
+  private normalMapsEnabled = true;
+  private detailEnabled = true;
   private vegetation: VegetationLayer | null = null;
   private readonly hasTerrain: boolean;
   private readonly hasElevation: boolean;
@@ -125,6 +132,7 @@ export class MapViewer {
     const m = init.bundle.manifest;
     this.hasTerrain = Boolean(m.terrain);
     this.terrainSurface = m.terrain?.textures ? 'textured' : 'colors';
+    this.season = m.terrain?.textures?.snow?.defaultSeason ?? 'default';
     this.hasElevation = hasElevation(init.bundle);
     this.gapColour = new THREE.Color(m.terrain?.render.gapColour ?? '#143a57');
 
@@ -324,6 +332,28 @@ export class MapViewer {
     if (this.terrain) setTerrainColors(this.terrain, this.bundle, this.baseLayer.field, this.baseLayer.palette, this.selectedRegion, this.terrainSurface);
   }
 
+  /** Seasonal snow masks + seasonal vegetation textures. */
+  setSeason(seasonId: string): void {
+    this.season = seasonId;
+    if (this.terrain) this.season = setTerrainSeason(this.terrain, seasonId);
+    if (this.vegetation) setVegetationSeason(this.vegetation, this.season);
+    this.needsOverlay = true;
+  }
+
+  /** Packed normal + roughness + occlusion material maps on the textured land. */
+  setNormalMaps(enabled: boolean): void {
+    this.normalMapsEnabled = enabled;
+    if (this.terrain) applyTerrainNormalMaps(this.terrain, enabled);
+    this.needsOverlay = true;
+  }
+
+  /** Macro-detail overlay on the textured land. */
+  setDetail(enabled: boolean): void {
+    this.detailEnabled = enabled;
+    if (this.terrain) applyTerrainDetail(this.terrain, enabled);
+    this.needsOverlay = true;
+  }
+
   setLayerVisible(id: string, visible: boolean): void {
     const def = this.layerDefs.get(id);
     if (!def) return;
@@ -364,10 +394,14 @@ export class MapViewer {
           ]);
           applyTerrainSurfaceMaterials(layer, this.terrainSurface);
           setTerrainColors(layer, this.bundle, this.baseLayer.field, this.baseLayer.palette, this.selectedRegion, this.terrainSurface);
+          applyTerrainNormalMaps(layer, this.normalMapsEnabled);
+          applyTerrainDetail(layer, this.detailEnabled);
+          this.season = setTerrainSeason(layer, this.season);
           layer.group.visible = false;
           this.scene.add(layer.group);
           this.terrain = layer;
           if (veg) {
+            setVegetationSeason(veg, this.season);
             veg.group.visible = false;
             this.scene.add(veg.group);
             this.vegetation = veg;

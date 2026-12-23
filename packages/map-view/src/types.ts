@@ -66,6 +66,8 @@ export interface VegetationManifest {
     vertices: number; triangles: number;
   };
   render: { scale: number; lod: number; textureSize: number };
+  /** Optional seasonal overrides: season id → { base texture index: alternate texture index }. */
+  seasonTextures?: Record<string, Record<string, number>>;
 }
 
 export interface TerrainTextureLayer {
@@ -75,6 +77,31 @@ export interface TerrainTextureLayer {
   source: string;
 }
 
+export interface TerrainMaterialManifest {
+  file: string;
+  counts: { layers: number; size: number };
+  layout: string;
+}
+
+export interface TerrainSnowSeason {
+  id: string;
+  name: string;
+  source: string;
+}
+
+export interface TerrainSnowManifest {
+  file: string;
+  counts: { seasons: number; width: number; height: number; texelsPerCell: number; albedoSize: number };
+  defaultSeason: string;
+  seasons: TerrainSnowSeason[];
+}
+
+export interface TerrainDetailManifest {
+  file: string;
+  size: number;
+  tileRepeat: number;
+}
+
 export interface TerrainTexturesManifest {
   albedo: string;
   blend: string;
@@ -82,6 +109,9 @@ export interface TerrainTexturesManifest {
   blendTexelsPerCell: number;
   tileRepeat: number;
   layers: TerrainTextureLayer[];
+  material?: TerrainMaterialManifest;
+  snow?: TerrainSnowManifest;
+  detail?: TerrainDetailManifest;
 }
 
 export interface TerrainManifest {

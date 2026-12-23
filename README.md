@@ -10,16 +10,20 @@
 
 Works on a real WebGL2 GPU at 60 fps with all 626,184 hexes pickable **and** the game's real 3D campaign
 terrain (319 meshes · 3.85M vertices · 6.06M triangles) — textured with the game's own base-colour
-terrain layers via `global_blend.dds`.
+terrain layers via `global_blend.dds`, normal/roughness/occlusion maps, seasonal snow masks and
+112,319 season-aware trees.
 
-## Features (v0.4)
+## Features (v0.5)
 
 **Three base maps from the same bundle**
 - **Hex board** — 892 × 702 flat-top odd-q hex grid (626,184 instanced hex prisms), relief hint per hex, gaps, lighting, orbit/pan/zoom.
 - **Terrain 3D** — the actual campaign terrain meshes (`land_mesh_*` + `sea_mesh_*` tiles + 24 `river_*` water surfaces) loaded lazily on first click (~1.5 s), shaded with baked normals. Real elevation is sampled from an 892 × 702 heightfield for elevation read-outs, draped overlays, pins/labels, fly-to targets and ray picking.
-  - **Textured surface (new in v0.3)** — the game's 32 base-colour terrain textures (albedo texture array) selected per ¼-hex texel by the game's own `global_blend.dds` layer-index raster (4 texels per hex cell, 3568 × 2808), world-space projected in a custom shader: sand in the Gobi, steppe in the north, farms in the Yellow River plain, lush forest in the south, rocky mountains. Water keeps the physical ground-type palette; regions highlight with a warm spotlight when selected.
+  - **Textured surface (v0.3)** — the game's 32 base-colour terrain textures (albedo texture array) selected per ¼-hex texel by the game's own `global_blend.dds` layer-index raster (4 texels per hex cell, 3568 × 2808), world-space projected in a custom shader: sand in the Gobi, steppe in the north, farms in the Yellow River plain, lush forest in the south, rocky mountains. Water keeps the physical ground-type palette; regions highlight with a warm spotlight when selected.
+  - **Normal, roughness &amp; occlusion maps (new in v0.5)** — the game's 32 `normal_roughness_occlusion` maps repacked into a 512² RGBA texture array (normal XY, roughness, occlusion), aligned layer-for-layer with the albedo array. The land shader applies tangent-space normal mapping in a world-space TBN frame, multiplies roughness and modulates indirect light with occlusion; toggle **Normal &amp; roughness** in the Terrain surface panel.
+  - **Seasonal snow &amp; seasonal trees (new in v0.5)** — six real snow-coverage masks (**default, spring, summer, autumn, harvest, winter**, 1784 × 1404 at 2 texels/cell) blended with the game's snow base-colour texture, plus season-aware vegetation atlases (spring blossom, autumn foliage, winter bare trees, summer firs). The **Season** selector changes both the snow line and the forest canopy: Luoyang flips from summer green to spring yellow-green, autumn orange and snow-covered winter.
+  - **Macro detail overlay (new in v0.5)** — a 512² tile from the game's `medium_detail_map_colour.dds` repeated every 48 world units to break up tiling in close-ups; toggle **Detail overlay**.
   - **Layer colours surface** — one click switches the terrain back to per-vertex palette colouring from the active categorical layer (ground types / climates / attritions), exactly like the hex board.
-  - **Trees, bamboo, rocks &amp; farm foliage (new in v0.4)** — **112,319 instanced vegetation models** (105,178 trees · 6,917 rocks/shrubs · 224 foliage) parsed from the game's `trees.campaign_tree_list`: 51 real `.rigid_model_v2` tree/rock models (7,482 vertices at LOD 2, 14.69M triangles) with alpha-cutout leaf-card textures, placed on the terrain by their listed world positions, yaw-varied and toggled by the **Trees &amp; rocks** overlay. They fade in automatically when you zoom in (camera distance &lt; 1500) so overview views stay clean, and are hidden outside Terrain 3D.
+  - **Trees, bamboo, rocks &amp; farm foliage (v0.4, seasonal v0.5)** — **112,319 instanced vegetation models** (105,178 trees · 6,917 rocks/shrubs · 224 foliage) parsed from the game's `trees.campaign_tree_list`: 51 real `.rigid_model_v2` tree/rock models (7,482 vertices at LOD 2, 14.69M triangles) with alpha-cutout leaf-card textures (7 base + 5 seasonal WebP atlases), placed on the terrain by their listed world positions, yaw-varied and toggled by the **Trees &amp; rocks** overlay. They fade in automatically when you zoom in (camera distance &lt; 1500) so overview views stay clean, and are hidden outside Terrain 3D.
 - **Illustrated map** — the game's lookup-aligned paper-map raster (optional), with labels, picking and minimap intact.
 
 **Layers & overlays, straight from the hex data**
@@ -42,6 +46,8 @@ terrain layers via `global_blend.dds`.
 | ![Terrain top](docs/screenshots/terrain-top.png) | ![Terrain close](docs/screenshots/terrain-close.png) |
 | **Forest close-up — 112k instanced trees from the game's tree list** | **Layer-colour surface + Climates on the 3D terrain** |
 | ![Trees](docs/screenshots/trees.png) | ![Terrain layers](docs/screenshots/terrain-layers.png) |
+| **Seasonal snow — winter coverage on the 3D terrain (top view)** | **Seasonal trees — Luoyang: summer → spring → autumn → winter** |
+| ![Winter top](docs/screenshots/winter-top.png) | ![Seasons](docs/screenshots/seasons.png) |
 | **Hex board overview** | |
 | ![Hex overview](docs/screenshots/overview.png) | |
 | **Hover tooltip (with elevation)** | **Click-to-inspect region + hex** |
@@ -97,8 +103,11 @@ models.pack  → rigidmodels/campaign/vegetation/textures/*.dds  +  rigidmodels/
 Extract the terrain files to e.g. `~/.local/share/tk-master/work/terrain/3k_dlc07_main_map/`
 (`global_meshes/`, `models/`, `global_map/` and `textures/` = the contents of `campaign/default/`) and the
 vegetation files (all packs merged, paths preserved) to `~/.local/share/tk-master/work/terrain/veg/`.
-Only `*.rigid_model_v2`, `global_blend.dds`, `texture_arrays.xml`, base-colour `.dds` files and
-`trees.campaign_tree_list` are read; `.compressed_map`, `.wsmodel` and `height_patches/` are ignored.
+Only `*.rigid_model_v2`, `global_blend.dds`, `texture_arrays.xml`, the base-colour / normal-roughness-occlusion
+`.dds` files listed there, `snow/*_snowmask.dds`, `snow/campaign_snow_base_colour.dds`,
+`medium_detail_map_colour.dds` and `trees.campaign_tree_list` are read; `.compressed_map`, `.wsmodel`,
+`height_patches/` and the blank `near_detail_map_colour.dds` are ignored. Extra season-suffixed
+`*_<season>_base_colour.dds` textures next to the base colours become seasonal vegetation atlases.
 Texture conversion needs **ImageMagick** (`magick`) on the build machine.
 
 Names, colours, provinces and AOI titles come from the game database through **RPFM 5.3.4** (the Flatpak build works on CPUs without GFNI):
@@ -130,7 +139,7 @@ Output seen on our run:
 
 ```
 Bundle written to ~/.local/share/tk-master/maps/3k_dlc07_main_map
-  manifest.json       8.9 KB
+  manifest.json       18.9 KB
   hexes.bin           9172.7 KB
   regions.json        81.3 KB  (279 regions)
   settlements.json    33.6 KB  (201 settlements, 32 ports)
@@ -139,21 +148,26 @@ Bundle written to ~/.local/share/tk-master/maps/3k_dlc07_main_map
   raster/minimap.webp
   terrain/meshes.bin  80701.6 KB  (319 meshes, 3,854,736 verts, 6,060,175 tris)
   terrain/heights.bin 1223.0 KB  (892×702 elevation raster)
-  terrain/textures/albedo.bin 32768.0 KB  (32 layers × 512px RGBA, 28 used)
-  terrain/textures/blend.bin  9784.1 KB  (3568×2808 layer indices, 4 texels/cell)
+  terrain/textures/albedo.bin   32768.0 KB  (32 layers × 512px RGBA, 28 used)
+  terrain/textures/blend.bin    9784.1 KB  (3568×2808 layer indices, 4 texels/cell)
+  terrain/textures/material.bin 32768.0 KB  (32 layers × 512px normal XY + roughness + occlusion)
+  terrain/textures/snow.bin     14932.2 KB  (6 seasonal 1784×1404 masks + 256px snow albedo)
+  terrain/textures/detail.bin   256.0 KB  (512px R8 macro tile, repeat 48 world units)
   vegetation/models.bin     215.2 KB  (51 types, 7,482 verts)
   vegetation/instances.bin  1755.0 KB  (112,319 instances: 105,178 trees, 6,917 rocks/shrubs, 224 foliage)
-  vegetation/tex/*.webp     7 textures
+  vegetation/tex/*.webp     12 textures (7 base + 5 seasonal atlases)
 ```
 
 `--no-rpfm` builds offline with fallback names / generated region colours. `--rpfm ws://…` points at
 another RPFM server. `--terrain <dir>` is repeatable and optional; `--terrain-height-scale <n>`
 (vertical exaggeration, default `0.7` viewer units per world height unit) tunes the 3D relief.
-`--terrain-blend <dir>` + `--terrain-textures <dir>` add the game base-colour textures (optional);
-`--terrain-texture-size <n>` (default 512) and `--terrain-texture-repeat <n>` (default 12 world units
-per texture repeat) tune them. `--trees <file>` + `--vegetation <dir>` add the tree/rock scatter
-(`--tree-lod <n>` default 2, `--tree-scale <n>` default 1.6, `--tree-texture-size <n>` default 512);
-they require `--terrain`. The whole bundle is ~134 MB locally (never committed).
+`--terrain-blend <dir>` + `--terrain-textures <dir>` add the game terrain textures (optional) —
+base colour, plus material maps, seasonal snow and the detail tile whenever the corresponding DDS
+files are present. `--terrain-texture-size <n>` (default 512) and `--terrain-texture-repeat <n>`
+(default 12 world units per texture repeat; detail repeats at 4×) tune them. `--trees <file>` +
+`--vegetation <dir>` add the tree/rock scatter (`--tree-lod <n>` default 2, `--tree-scale <n>`
+default 1.6, `--tree-texture-size <n>` default 512); they require `--terrain`. The whole bundle is
+~180 MB locally (never committed).
 
 ### 2. Run the viewer
 
@@ -191,8 +205,8 @@ terrain.pack ──┘    RMV2 terrain + rivers      hexes.bin, *.json          
 - Computes settlements by connected-component clustering of town-slot hexes (`slot 0` = main settlement, `slot 1` = port): **201 settlements + 32 ports**.
 - `src/rmv2.ts` — reader for `.rigid_model_v2` terrain geometry (v7/v8): `TerrainTileMaterial` (id 101, Position16 vertices) for `land_mesh_*` / `sea_mesh_*`, and `WeightedMaterial` (vertex format 13 = CustomTerrain2) with pivot for `river_*.wsmodel` surfaces.
 - `src/terrain.ts` — terrain pipeline: loads 319 meshes, quantizes them into **`terrain/meshes.bin`** (u16 grid positions, i8 display-space normals, u16 indices; 78.8 MiB), computes **`terrain/heights.bin`** (per-hex visible surface height, river cut-outs interpolated from neighbours; 1.2 MB), detects sea level from the sea meshes (−1.03) and emits `manifest.terrain`.
-- `src/vegetation.ts` — parses `trees.campaign_tree_list` (52 type blocks, 112k instances), matches block names to `.rigid_model_v2` tree/rock models (season/variant-insensitive token signatures), extracts the requested LOD (Static + Sway vertex layouts, pivot baked), resolves base-colour textures, and writes **`vegetation/models.bin`** (`TKVG` v1: 51 types, 7,482 verts, 215 KB), **`vegetation/instances.bin`** (`TKVI` v1: 112,319 records, 1.76 MB) and 7 alpha WebP textures (240 KB).
-- `src/terrain-textures.ts` — parses `texture_arrays.xml` + 16-bit `global_blend.dds` (low byte = texture layer 0..31, high byte = climate), majority-downsamples the blend map to **`terrain/textures/blend.bin`** (3568 × 2808 R8, 4 texels/cell) and decodes the 32 base-colour DDS textures via ImageMagick into **`terrain/textures/albedo.bin`** (32 × 512² RGBA8 sRGB texture array, 32 MiB). Runs in ≈ 3 s.
+- `src/vegetation.ts` — parses `trees.campaign_tree_list` (52 type blocks, 112k instances), matches block names to `.rigid_model_v2` tree/rock models (season/variant-insensitive token signatures), extracts the requested LOD (Static + Sway vertex layouts, pivot baked), resolves base-colour textures, discovers seasonal `*_<season>_base_colour.dds` atlases, and writes **`vegetation/models.bin`** (`TKVG` v1: 51 types, 7,482 verts, 215 KB), **`vegetation/instances.bin`** (`TKVI` v1: 112,319 records, 1.76 MB) and 12 alpha WebP textures (7 base + 5 seasonal overrides, ~0.6 MB).
+- `src/terrain-textures.ts` — parses `texture_arrays.xml` + 16-bit `global_blend.dds` (low byte = texture layer 0..31, high byte = climate), majority-downsamples the blend map to **`terrain/textures/blend.bin`** (3568 × 2808 R8, 4 texels/cell) and decodes the 32 base-colour DDS textures via ImageMagick into **`terrain/textures/albedo.bin`** (32 × 512² RGBA8 sRGB texture array, 32 MiB). Also repacks the 32 `normal_roughness_occlusion` maps (DXT5nm G/A → XY, R → roughness, B → occlusion) into **`material.bin`** (`TKNM`: 32 MiB), resamples six seasonal snowmask DDS into **`snow.bin`** (`TKSN`: 1784 × 1404 R8 masks + 256² snow albedo, 14.6 MB) and centres `medium_detail_map_colour.dds` into **`detail.bin`** (`TKDT`: 512² R8, 256 KB). Runs in ≈ 5.6 s.
 - Writes the bundle: `manifest.json` (grid + layer definitions + palettes), `hexes.bin` (9.2 MB SoA), JSON files, optional rasters & terrain. Terrain build takes ≈ 2.3 s for 295 + 24 meshes.
 - Run directly with Node's native TypeScript: `node packages/map-builder/src/index.ts --help`. `tsc --noEmit` clean.
 
@@ -202,14 +216,14 @@ terrain.pack ──┘    RMV2 terrain + rivers      hexes.bin, *.json          
 - `hexmath.ts` — flat-top odd-q hex math, continuous rectangular grid mapping (`gridToWorldX/Z`, `worldToGridX/Z`), picking, edge-mask popcount.
 - `hexboard.ts` — `InstancedMesh` of 626k hex prisms; per-instance height from relief, per-layer instance colours (linear LUT), selected-region warm highlight.
 - `edges.ts` — builds ribbon geometry from edge bitmasks (borders along shared hex edges; roads/rivers/trade as centre → midpoint → centre networks); configurable width & subdivision; flat hex-board version and (lazily) wider terrain-drapable version.
-- `vegetation.ts` — decodes `vegetation/models.bin` / `instances.bin` into 51 `InstancedMesh`es (alpha-cutout leaf materials, sampled textures with `flipY = false`, world → viewer placement, variant yaw + deterministic jitter); visibility follows Terrain 3D mode, the `vegetation` layer toggle and the 1500-unit zoom threshold.
-- `terrain.ts` — decodes `terrain/meshes.bin` into 319 `BufferGeometry` chunks (land / sea / river materials, frustum culling), loads `albedo.bin` as a WebGL2 `DataArrayTexture` and `blend.bin` as an R8 nearest `DataTexture`, and injects the textured-terrain shader into a `MeshStandardMaterial` (`sampler2DArray` lookup per grid texel + planar world-space UVs). Also handles the palette surface, selection highlight masks and water colours.
+- `vegetation.ts` — decodes `vegetation/models.bin` / `instances.bin` into 51 `InstancedMesh`es (alpha-cutout leaf materials, sampled textures with `flipY = false`, world → viewer placement, variant yaw + deterministic jitter); `setVegetationSeason` remaps each mesh to its seasonal atlas; visibility follows Terrain 3D mode, the `vegetation` layer toggle and the 1500-unit zoom threshold.
+- `terrain.ts` — decodes `terrain/meshes.bin` into 319 `BufferGeometry` chunks (land / sea / river materials, frustum culling), loads `albedo.bin` as a WebGL2 `DataArrayTexture` and `blend.bin` as an R8 nearest `DataTexture`, plus optional `material.bin` (linear RGBA `DataArrayTexture`), `snow.bin` (six R8 mask `DataTexture`s + sRGB snow albedo) and `detail.bin` (R8 repeat tile). Injects the textured-terrain shader into a `MeshStandardMaterial` (`sampler2DArray` lookup per grid texel, planar world-space UVs, detail overlay, seasonal snow blend, world-space TBN normal perturbation, roughness/occlusion modulation); exposes `setTerrainSeason`, `setTerrainNormalMaps`, `setTerrainDetail`. Also handles the palette surface, selection highlight masks and water colours.
 - `elevation.ts` — bilinear sampling of the heightfield, world height ↔ viewer Y.
 - `points.ts` — instanced 3D pins (cones for settlements/ports, octahedra for AOIs), re-placed per mode (hex relief or terrain heightfield).
 - `labels.ts` — HTML labels projected per camera change, priority-sorted and collision-culled; ports appear when zoomed in; duplicate AOI names removed.
 - `minimap.ts` — paints the hex data to an offscreen `ImageData` with the active palette, draws camera footprint/target/selection, handles jump/drag.
-- `viewer.ts` — scene/camera/OrbitControls/lights, manifest layer construction, lazy terrain loading, mode switching (hex / terrain / paper) with clear-colour water gaps, overlay draping, selection, camera tweens, height-aware hover picking, resize, render loop.
-- `main.ts` — panels (base styles, overlays, base map switch, terrain surface switch, legend), search index + keyboard navigation, inspector & tooltip rendering, URL `?bundle=` handling.
+- `viewer.ts` — scene/camera/OrbitControls/lights, manifest layer construction, lazy terrain loading, mode switching (hex / terrain / paper) with clear-colour water gaps, overlay draping, selection, camera tweens, height-aware hover picking, resize, render loop; season + normal-map + detail state forwarded to the terrain material and vegetation.
+- `main.ts` — panels (base styles, overlays, base map switch, terrain surface switch, season selector, normal &amp; detail toggles, legend), search index + keyboard navigation, inspector &amp; tooltip rendering, URL `?bundle=` handling.
 
 **Bundle contract:** [docs/bundle-format.md](docs/bundle-format.md) and [schema/map-bundle.schema.json](schema/map-bundle.schema.json).
 
@@ -219,11 +233,11 @@ terrain.pack ──┘    RMV2 terrain + rivers      hexes.bin, *.json          
 
 Manjaro Linux (kernel 6.18) · i9-9900KF · 32 GB · RTX 2080 Ti · Node 25.2 · Chromium via Playwright (ANGLE OpenGL, 60 fps) · bundle built from the CAIME 3K template + live 3K DB via RPFM 5.3.4 Flatpak + `terrain.pack` meshes.
 
-- **Bundle**: 626,184 hexes; 279 regions (202 land / 77 sea); 30 AOIs; 201 settlements + 32 ports; 3D terrain **319 meshes** (170 land · 125 sea · 24 river) = **3,854,736 vertices / 6,060,175 triangles**; `terrain/meshes.bin` 78.8 MiB, `terrain/heights.bin` 1.2 MB (892 × 702, 19,339 river cut-out cells interpolated); terrain height range −4.13 … +11.21 world units (sea level −1.03); terrain textures **32 base-colour layers** (512² RGBA array, 28 used by the blend map) + **3568 × 2808** layer-index blend raster (4 texels/cell); vegetation **112,319 instances** (105,178 trees · 6,917 rocks/shrubs · 224 foliage) over **51 model types** (7,482 vertices at LOD 2, **14.69M triangles**, 7 alpha WebP textures); bundle 134 MB on disk.
+- **Bundle**: 626,184 hexes; 279 regions (202 land / 77 sea); 30 AOIs; 201 settlements + 32 ports; 3D terrain **319 meshes** (170 land · 125 sea · 24 river) = **3,854,736 vertices / 6,060,175 triangles**; `terrain/meshes.bin` 78.8 MiB, `terrain/heights.bin` 1.2 MB (892 × 702, 19,339 river cut-out cells interpolated); terrain height range −4.13 … +11.21 world units (sea level −1.03); terrain textures **32 base-colour layers** (512² RGBA array, 28 used by the blend map) + **3568 × 2808** layer-index blend raster (4 texels/cell) + **32 material layers** (512² RGBA: normal XY, roughness, occlusion; 32 MiB) + **6 snow masks** (1784 × 1404 R8, 14.6 MB with 256² snow albedo) + **512² detail tile**; vegetation **112,319 instances** (105,178 trees · 6,917 rocks/shrubs · 224 foliage) over **51 model types** (7,482 vertices at LOD 2, **14.69M triangles**, 12 alpha WebP textures incl. 5 seasonal atlases); bundle **180 MB** on disk.
 - **Calibration** (world → hex cells `gx = 1.5·x`, `gz = 1.5·z`): terrain vertex heights correlate with the game's own `camera_heightmap.png` at **r = 0.928**; land/sea classification agrees with the `map.hex` flags for **91 %** of vertices (residuals sit on the coastline). Terrain covers grid cells `0..892.65 × 0..703` — the full 892 × 702 map.
-- **Viewer**: hex board loads in **0.8 s**; Terrain 3D + vegetation (meshes + elevation + 42 MB textures + scatter) loads lazily on first click in **0.8–1.5 s** in the production build (cached afterwards); **60 fps** on the hex overview, textured terrain overview, terrain top view, textured terrain fly-to with trees, forest close-up (all 14.7M vegetation triangles in view) and after switching back; **0 console errors**.
-- **Interactions driven end-to-end in production build (`vite preview`)**: hover tooltip (`Linyuan · Hilly light forest · Subtropical climate · elev 4.0`), click-select with elevation, Climates layer on hex board and on the terrain's Layer-colours surface, Terrain surface switch Textures ↔ Layer colours, search `anding` → 8 hits → fly to `Canluan` (Anding province), keyboard `chengdu` + Enter → `Chengdu` (Shu province) on textured terrain with trees, warm highlighted region and draped rivers/roads/borders, forest tooltip over the trees (`Chengdu · Grassland · Cold climate · col 177, row 379 · elev 3.6`), Trees &amp; rocks toggle, terrain top view, mode round-trip hex → terrain → hex → paper → terrain (cached), minimap footprint in all modes.
-- **Production build**: 629 KB JS (160 KB gzip) + 10.4 KB CSS, zero runtime dependencies beyond three.js.
+- **Viewer**: hex board loads in **0.8 s**; Terrain 3D + vegetation (meshes + elevation + 90 MB textures/material/snow/detail + scatter) loads lazily on first click in **1.2 s** in the production build (cached afterwards, ~0.1 s re-entry); **60 fps** on the hex overview, textured terrain overview, terrain top view, all six season switches, normal/detail toggles, textured terrain fly-to with trees, forest close-up (all 14.7M vegetation triangles in view), Luoyang autumn close-up and after switching back; **0 console errors**.
+- **Interactions driven end-to-end in production build (`vite preview`)**: hover tooltip (`Linyuan · Hilly light forest · Subtropical climate · elev 4.0`), click-select with elevation, Climates layer on hex board and on the terrain's Layer-colours surface, Terrain surface switch Textures ↔ Layer colours, **Season** selector (`Default → Spring → Summer → Autumn → Harvest → Winter`: snow line moves from Tibetan peaks to northern China and trees shift summer green → spring blossom → autumn orange → winter bare), **Normal &amp; roughness** and **Detail overlay** toggles, search `anding` → 8 hits → fly to `Canluan` (Anding province), keyboard `chengdu` + Enter → `Chengdu` (Shu province) on textured terrain with trees, warm highlighted region and draped rivers/roads/borders, forest tooltip over the trees (`Chengdu · Grassland · Cold climate · col 177, row 379 · elev 3.6`), Trees &amp; rocks toggle, terrain top view, mode round-trip hex → terrain → hex → paper → terrain (cached), minimap footprint in all modes.
+- **Production build**: 638 KB JS (163 KB gzip) + 11.4 KB CSS, zero runtime dependencies beyond three.js.
 
 ---
 
@@ -232,9 +246,9 @@ Manjaro Linux (kernel 6.18) · i9-9900KF · 32 GB · RTX 2080 Ti · Node 25.2 ·
 - **v0.2 — real terrain**: terrain meshes (`TKTR`), elevation raster (`TKHG`), river surfaces, draped overlays, lazy loader.
 - **v0.3 — terrain textures**: `global_blend.dds` + 32 base-colour layers (`TKTA`/`TKTB`), textured shader with per-texel layer selection, Terrain surface switch, water palette, selection highlight.
 - **v0.4 — vegetation scatter**: `trees.campaign_tree_list` + 51 `rigid_model_v2` tree/rock models (`TKVG`/`TKVI`), alpha-cutout WebP leaf textures, 112,319 `InstancedMesh` instances with zoom-in visibility and overlay toggle.
+- **v0.5 — material maps, seasonal snow &amp; seasonal trees**: 32 packed normal + roughness + occlusion maps (`TKNM`), six seasonal snow masks + snow albedo (`TKSN`), macro detail tile (`TKDT`), world-space TBN normal mapping, roughness/occlusion shading, **Season** selector with 5 seasonal vegetation atlases, normal/detail toggles.
 
 Next:
-- **Normal maps & seasonal masks** — 32 `normal_roughness_occlusion` maps, `snow/*` masks, `near/medium_detail` colour maps, and season-aware tree texture variants (spring/autumn/winter atlases already exist in `models.pack`).
 - **More terrain detail** — `general_rock_scree` / boulder models from `rigidmodels/campaign/rocks`, river/lake props, settlement building models (`models.pack`).
 - **More campaign maps** — 3K ships other chapter maps (`3k_dlc04`, `3k_dlc06`, `8p_main_map` in `terrain.pack` / `data.pack`); import via `map_data.esf`.
 - **DB enrichment** — faction ownership, resources, buildings, characters from the game database; richer region cards.

@@ -18,10 +18,13 @@ The data side (`packages/map-builder`) knows Total War: THREE KINGDOMS; the rend
     textures/        optional textured terrain
       albedo.bin     base-colour texture array ("TKTA" v1)
       blend.bin      per-texel layer-index raster ("TKTB" v1)
+      material.bin   packed normal + roughness + occlusion array ("TKNM" v1)
+      snow.bin       seasonal snow masks + snow albedo ("TKSN" v1)
+      detail.bin     macro-detail tile ("TKDT" v1)
   vegetation/        optional tree / rock / foliage scatter ("TKVG" / "TKVI" v1)
     models.bin       per-type merged LOD meshes
     instances.bin    world placement list (x, y, z, type, variant)
-    tex/*.webp       base-colour leaf/bark/rock textures with alpha
+    tex/*.webp       base-colour leaf/bark/rock textures with alpha (+ seasonal atlases)
 ```
 
 All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ `[0, width)`,
@@ -205,13 +208,30 @@ valid v1 bundle (viewer shows Hex board + Illustrated map only).
               "vertices": 3854736, "triangles": 6060175 },
   "grid": { "width": 892.65, "height": 729.75, "seaLevel": -1.03, "heightMin": -4.127, "heightMax": 11.206 },
   "render": { "heightScale": 0.7, "gapColour": "#143a57" },
-  "textures": {                                   // optional (v0.3)
+  "textures": {                                   // optional (v0.3+)
     "albedo": "terrain/textures/albedo.bin",
     "blend": "terrain/textures/blend.bin",
     "counts": { "layers": 32, "size": 512, "blendWidth": 3568, "blendHeight": 2808, "usedLayers": 28 },
     "blendTexelsPerCell": 4,
     "tileRepeat": 12,
-    "layers": [ { "index": 0, "group": "arid_1", "label": "Arid 1", "source": "arid/arid_1_summer_base_colour.dds" }, … ]
+    "layers": [ { "index": 0, "group": "arid_1", "label": "Arid 1", "source": "arid/arid_1_summer_base_colour.dds" }, … ],
+    "material": {                                 // optional (v0.5)
+      "file": "terrain/textures/material.bin",
+      "counts": { "layers": 32, "size": 512 },
+      "layout": "normal.xy_roughness_occlusion"
+    },
+    "snow": {                                     // optional (v0.5)
+      "file": "terrain/textures/snow.bin",
+      "counts": { "seasons": 6, "width": 1784, "height": 1404, "texelsPerCell": 2, "albedoSize": 256 },
+      "defaultSeason": "default",
+      "seasons": [ { "id": "default", "name": "Default", "source": "3k_campaign_map_snowmask.dds" },
+                   { "id": "spring", "name": "Spring", "source": "3k_campaign_map_spring_snowmask.dds" }, … ]
+    },
+    "detail": {                                   // optional (v0.5)
+      "file": "terrain/textures/detail.bin",
+      "size": 512,
+      "tileRepeat": 48
+    }
   }
 }
 ```
@@ -227,7 +247,15 @@ valid v1 bundle (viewer shows Hex board + Illustrated map only).
 * `textures` — game base-colour terrain textures. `tileRepeat` is the world-space size (in world
   units) covered by one repeat of a base-colour texture; `blendTexelsPerCell` is the resolution of
   the layer-index raster relative to the hex grid. `layers[]` documents the 32 texture groups from
-  the game's `texture_arrays.xml` (index = value stored in `blend.bin`).
+  the game's `texture_arrays.xml` (index = value stored in `blend.bin`). `material`, `snow` and
+  `detail` are optional add-ons built when the source folders contain the corresponding DDS files.
+* `textures.material` — packed normal/roughness/occlusion texture array aligned layer-for-layer with
+  the albedo array (32 layers, same `size`). `layout` names the channel packing of `material.bin`.
+* `textures.snow` — seasonal snow coverage masks (`seasons[]` in file order) plus a tiling snow
+  base-colour texture. `defaultSeason` is selected initially; `texelsPerCell` = mask resolution
+  relative to the hex grid.
+* `textures.detail` — neutral-centred macro-detail tile (`R8`, 0.5 = neutral) tiled every
+  `tileRepeat` world units to break up base-colour tiling.
 
 ### terrain/meshes.bin — "TKTR" v1
 
@@ -328,15 +356,76 @@ The builder downsamples 8 → `blendTexelsPerCell` (4) texels per cell with a 2 
 layer boundaries stay crisp. `shroud_*` (texture groups 15..18, fog-of-war overlays) are never painted on the base map;
 28 of 32 layers are used.
 
-Viewer sampling (textured terrain surface): land vertices are shaded by a custom
-`MeshStandardMaterial` (`onBeforeCompile`):
+### terrain/textures/material.bin — "TKNM" v1
+
+Little-endian. Header (32 bytes) identical to `TKTA`: `char[4] "TKNM"`, `u16 version = 1`,
+`u16 headerSize = 32`, `u32 layerCount`, `u32 size`, `u8 channels = 4` (RGBA8, **linear**),
+`u8 layout = 1` (`normal.xy_roughness_occlusion`), 14 reserved bytes. Followed by `layerCount`
+layers of `size × size × 4` bytes:
+
+| Channel | Meaning | Source DDS channel |
+|---|---|---|
+| R | tangent-space normal X, `(v · 2 − 1)` | alpha |
+| G | tangent-space normal Y, `(v · 2 − 1)` | green |
+| B | roughness (`0..1`) | red |
+| A | ambient occlusion (`0..1`) | blue |
+
+Provenance: the game's `normal_roughness_occlusion_array` entries in `texture_arrays.xml`
+(32 packed BC3/DXT5nm maps, `*_normal_roughness_occlusion_map.dds` in `campaign/default/**`,
+1024² downscaled to `size` via ImageMagick). The viewer reconstructs `normal.z = sqrt(1 − x² − y²)`,
+applies the normal in a world-space tangent frame (`T = +X` projected onto the surface, `B = N × T`),
+multiplies roughness into the land material, and modulates indirect light by occlusion. Toggled by
+*Normal & roughness* in the Terrain surface panel.
+
+### terrain/textures/snow.bin — "TKSN" v1
+
+Little-endian. Header (32 bytes):
+
+| Offset | Type | Field |
+|---:|---|---|
+| 0 | char[4] | magic `TKSN` |
+| 4 | u16 | version = 1 |
+| 6 | u16 | headerSize = 32 |
+| 8 | u32 | maskWidth |
+| 12 | u32 | maskHeight |
+| 16 | u32 | seasonCount |
+| 20 | u32 | texelsPerCell (2) |
+| 24 | u32 | albedoSize (256) |
+| 28 | u32 | reserved |
+
+Followed by `seasonCount` R8 masks (`maskWidth × maskHeight` bytes each, **row 0 = south**, texel
+centre `(gx, gz) = ((ox + 0.5) / texelsPerCell, (oy + 0.5) / texelsPerCell)`, mask layer order =
+`manifest.terrain.textures.snow.seasons[]`), then `albedoSize × albedoSize × 4` bytes RGBA8 (sRGB)
+of the tiling snow base colour. Provenance: `campaign/default/snow/3k_campaign_map_*_snowmask.dds`
+(1784 × 1405 raw L8; the source's extra row and north-first orientation are resampled to grid space)
+and `snow/campaign_snow_base_colour.dds`. Missing seasons fall back to `default`.
+
+### terrain/textures/detail.bin — "TKDT" v1
+
+Little-endian. Header (16 bytes): `char[4] "TKDT"`, `u16 version = 1`, `u16 headerSize = 16`,
+`u32 size` (512), `u32 format = 1` (R8 normalized, 0.5 = neutral). Followed by `size × size` R8
+bytes. Provenance: `campaign/default/medium_detail_map_colour.dds`, centred on its mean with 1.6×
+contrast so the shader can multiply by `detail × 2`.
+
+### Viewer sampling (textured terrain surface)
+
+Land vertices are shaded by a custom `MeshStandardMaterial` (`onBeforeCompile`):
 
 ```glsl
 gridUv = vec2((x / colSpacing + W/2) / W, (H/2 - z / rowSpacing) / H);   // world → grid
 layer  = floor(texture2D(blend, gridUv).r * 255.0 + 0.5);                // NEAREST R8 lookup
 tileUv = vec2(x, -z) / tileRepeat;                                       // world-space planar projection
-diffuse *= texture(albedoArray, vec3(tileUv, layer)).rgb * brightness;   // brightness ≈ 1.4
+albedo = texture(albedoArray, vec3(tileUv, layer)).rgb;
+albedo *= mix(1.0, detail(tileUv * tileRepeat / detailRepeat) * 2.0, detailStrength);
+snow   = smoothstep(0.18, 0.78, texture2D(snowMask, gridUv).r);          // seasonal mask
+color  = mix(albedo * 1.4, snowAlbedo(tileUv) * 1.22, snow);
+mat    = texture(materialArray, vec3(tileUv, layer));                    // normal.xy, rough, ao
 ```
+
+The packed normal perturbs the geometric normal (strength 2.2, reduced under snow), roughness is
+multiplied by `mat.b × 1.18` (snow → ≈ 0.8), and occlusion scales indirect light (`mat.a`). The
+season selector swaps the snow mask and the seasonal vegetation textures; *Normal & roughness* and
+*Detail overlay* toggle the material and detail contributions.
 
 Vertex colours act as a highlight mask in this surface: neutral white, or dim/warm-bright when a
 region is selected. Sea and river chunks always use categorical palette colours (the ground-type
@@ -374,7 +463,11 @@ Campaign scatter (trees, bamboo, shrubs, rocks, farm foliage) parsed from the ga
   "textures": [ { "index": 0, "file": "vegetation/tex/0_arid_trees_base_colour.webp", "name": "arid_trees_base_colour" }, … ],
   "counts": { "types": 51, "instances": 112319, "trees": 105178, "rocks": 6917, "foliage": 224,
               "vertices": 7482, "triangles": 14694951 },
-  "render": { "scale": 1.6, "lod": 2, "textureSize": 512 }
+  "render": { "scale": 1.6, "lod": 2, "textureSize": 512 },
+  "seasonTextures": {                             // optional seasonal base-colour overrides
+    "autumn": { "5": 10 }, "harvest": { "5": 10 }, "spring": { "5": 9 },
+    "summer": { "1": 8 }, "winter": { "0": 7, "5": 11 }
+  }
 }
 ```
 
@@ -384,6 +477,14 @@ Campaign scatter (trees, bamboo, shrubs, rocks, farm foliage) parsed from the ga
 * `render.scale` — viewer units per world unit applied to every instance (uniform scale, default 1.6).
 * `render.lod` — LOD index exported from each model's LOD chain (0 = highest detail; default 2).
 * `render.textureSize` — max size of the converted WebP base-colour textures.
+* `seasonTextures` — optional map `season id → { base texture index → alternate texture index }`.
+  When a season is active, each vegetation mesh using base texture `i` switches to the mapped
+  seasonal atlas (e.g. temperate trees: base = summer, `spring` → spring blossom atlas,
+  `autumn`/`harvest` → autumn foliage, `winter` → bare/winter atlas; cold-climate firs: base =
+  winter, spring/summer/autumn/harvest → summer atlas; arid poplars: winter → winter atlas).
+  Alternates are discovered from season-suffixed `*_<season>_base_colour.dds` files next to the
+  base textures and converted to WebP as extra entries in `textures[]`. Unmapped seasons use the
+  base texture; the `default` season always uses the base textures.
 * The viewer only draws vegetation in Terrain 3D mode, when the `vegetation` layer is enabled and the camera
   distance is below **1500 viewer units** (so far-overview views stay clean and cheap; zoom in to see trees).
 
@@ -441,7 +542,8 @@ foliage/flowers) bytes; every record begins `f32 x, f32 y, f32 z, u8 1, u8 varia
 files by name, ignoring season words and variant digits (`bamboo_1` → `bamboo_1_summer`). Models are RMV2 v8
 `WeightedMaterial` parts (Static vertex format 0 or Sway 12/108) with multiple LODs; the builder bakes each
 pivot into the vertices, drops vertex colours, and exports the selected LOD merged per type. Base-colour DDS
-textures (leaf/bark/rock atlases with alpha) are converted to WebP via ImageMagick.
+textures (leaf/bark/rock atlases with alpha) are converted to WebP via ImageMagick; seasonal atlases are added
+by grouping `*_base_colour.dds` files by their season-stripped name (spring / summer / autumn / harvest / winter).
 
 ---
 
@@ -457,5 +559,10 @@ textures (leaf/bark/rock atlases with alpha) are converted to WebP via ImageMagi
 * `terrain/textures/albedo.bin` layer count must match `textures.layers.length`; `blend.bin`
   dimensions must equal `grid.width × blendTexelsPerCell` and `grid.height × blendTexelsPerCell`;
   every blend index must be `< layerCount`.
+* `material.bin`, when present, must have the same `layerCount` and `size` as `albedo.bin`; `snow.bin`
+  season count must match `textures.snow.seasons.length` and `defaultSeason` must name one of them;
+  `detail.bin` size must match `textures.detail.size`.
+* `vegetation.seasonTextures` keys must be season ids; mapped base and alternate indices must be
+  `< textures.length`.
 * Builder output is deterministic apart from `manifest.builtAt` / timestamps in headers.
 * The bundle is **derived from game data**: keep built bundles out of source control.

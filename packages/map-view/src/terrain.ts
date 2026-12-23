@@ -24,8 +24,18 @@ export const MESH_KIND_WATER = 2;
 
 export const TERRAIN_ALBEDO_MAGIC = 'TKTA';
 export const TERRAIN_BLEND_MAGIC = 'TKTB';
+export const TERRAIN_MATERIAL_MAGIC = 'TKNM';
+export const TERRAIN_SNOW_MAGIC = 'TKSN';
+export const TERRAIN_DETAIL_MAGIC = 'TKDT';
 export const TERRAIN_ALBEDO_HEADER_SIZE = 32;
 export const TERRAIN_BLEND_HEADER_SIZE = 16;
+export const TERRAIN_MATERIAL_HEADER_SIZE = 32;
+export const TERRAIN_SNOW_HEADER_SIZE = 32;
+export const TERRAIN_DETAIL_HEADER_SIZE = 16;
+
+export const TERRAIN_NORMAL_STRENGTH = 2.2;
+export const TERRAIN_DETAIL_STRENGTH = 0.5;
+export const TERRAIN_SNOW_STRENGTH = 1.0;
 
 export type TerrainSurface = 'colors' | 'textured';
 
@@ -37,6 +47,14 @@ export interface TerrainChunk {
   colorAttr: THREE.BufferAttribute;
 }
 
+export interface TerrainSnowBundle {
+  masks: THREE.DataTexture[];
+  seasons: Array<{ id: string; name: string; source: string }>;
+  albedo: THREE.DataTexture | null;
+  width: number;
+  height: number;
+}
+
 export interface TerrainTextureBundle {
   albedo: THREE.DataArrayTexture;
   blend: THREE.DataTexture;
@@ -45,6 +63,16 @@ export interface TerrainTextureBundle {
   blendWidth: number;
   blendHeight: number;
   tileRepeat: number;
+  /** Optional material texture array: RG = tangent normal XY, B = roughness, A = occlusion. */
+  material: THREE.DataArrayTexture | null;
+  /** Optional seasonal snow masks + snow base-colour texture. */
+  snow: TerrainSnowBundle | null;
+  /** Optional macro-detail tile (R8, neutral 0.5). */
+  detail: THREE.DataTexture | null;
+  detailRepeat: number;
+  /** Uniform handles shared with the compiled textured-land shader. */
+  uniforms: Record<string, THREE.IUniform>;
+  season: string;
 }
 
 export interface TerrainLayer {
@@ -64,6 +92,8 @@ export interface TerrainLayer {
   seaMaterial: THREE.MeshStandardMaterial;
   waterMaterial: THREE.MeshStandardMaterial;
   textures: TerrainTextureBundle | null;
+  /** Active season id (used for snow masks and seasonal vegetation textures). */
+  season: string;
 }
 
 export interface TerrainLoadOptions {
@@ -77,19 +107,116 @@ async function fetchBuffer(url: string, label: string): Promise<ArrayBuffer> {
   return res.arrayBuffer();
 }
 
+function checkMagic(dv: DataView, expected: string, label: string): void {
+  const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+  if (magic !== expected) throw new Error(`${label} has bad magic "${magic}" (expected ${expected})`);
+}
+
+function loadMaterialArray(buf: ArrayBuffer, file: string, layerCount: number, size: number, anisotropy: number): THREE.DataArrayTexture {
+  const dv = new DataView(buf);
+  checkMagic(dv, TERRAIN_MATERIAL_MAGIC, file);
+  if (dv.getUint16(4, true) !== 1) throw new Error(`Unsupported ${file} version ${dv.getUint16(4, true)}`);
+  const hdr = dv.getUint16(6, true);
+  const layers = dv.getUint32(8, true);
+  const px = dv.getUint32(12, true);
+  const channels = dv.getUint8(16);
+  if (hdr !== TERRAIN_MATERIAL_HEADER_SIZE || channels !== 4) throw new Error(`${file}: unexpected header`);
+  if (layers !== layerCount || px !== size) throw new Error(`${file}: layer/size mismatch (${layers}×${px}px vs albedo ${layerCount}×${size}px)`);
+  if (buf.byteLength < hdr + layers * px * px * 4) throw new Error(`${file}: truncated`);
+  const tex = new THREE.DataArrayTexture(new Uint8Array(buf, hdr, layers * px * px * 4), px, px, layers);
+  tex.format = THREE.RGBAFormat;
+  tex.type = THREE.UnsignedByteType;
+  tex.colorSpace = THREE.NoColorSpace; // linear normal/roughness/occlusion data
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function loadSnowBundle(buf: ArrayBuffer, file: string, anisotropy: number): TerrainSnowBundle {
+  const dv = new DataView(buf);
+  checkMagic(dv, TERRAIN_SNOW_MAGIC, file);
+  if (dv.getUint16(4, true) !== 1) throw new Error(`Unsupported ${file} version ${dv.getUint16(4, true)}`);
+  const hdr = dv.getUint16(6, true);
+  const width = dv.getUint32(8, true);
+  const height = dv.getUint32(12, true);
+  const seasons = dv.getUint32(16, true);
+  const albedoSize = dv.getUint32(24, true);
+  const maskOffset = hdr;
+  const albedoOffset = maskOffset + seasons * width * height;
+  if (hdr !== TERRAIN_SNOW_HEADER_SIZE || buf.byteLength < albedoOffset + albedoSize * albedoSize * 4) {
+    throw new Error(`${file}: unexpected header or truncated`);
+  }
+  const masks: THREE.DataTexture[] = [];
+  for (let i = 0; i < seasons; i++) {
+    const data = new Uint8Array(buf, maskOffset + i * width * height, width * height);
+    const tex = new THREE.DataTexture(data, width, height, THREE.RedFormat, THREE.UnsignedByteType);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.unpackAlignment = 1;
+    tex.flipY = false;
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.needsUpdate = true;
+    masks.push(tex);
+  }
+  const albedoData = new Uint8Array(buf, albedoOffset, albedoSize * albedoSize * 4);
+  const albedo = new THREE.DataTexture(albedoData, albedoSize, albedoSize, THREE.RGBAFormat, THREE.UnsignedByteType);
+  albedo.colorSpace = THREE.SRGBColorSpace;
+  albedo.wrapS = THREE.RepeatWrapping;
+  albedo.wrapT = THREE.RepeatWrapping;
+  albedo.magFilter = THREE.LinearFilter;
+  albedo.minFilter = THREE.LinearMipmapLinearFilter;
+  albedo.generateMipmaps = true;
+  albedo.anisotropy = anisotropy;
+  albedo.flipY = false;
+  albedo.needsUpdate = true;
+  return { masks, seasons: [], albedo, width, height };
+}
+
+function loadDetailTexture(buf: ArrayBuffer, file: string, anisotropy: number): THREE.DataTexture {
+  const dv = new DataView(buf);
+  checkMagic(dv, TERRAIN_DETAIL_MAGIC, file);
+  if (dv.getUint16(4, true) !== 1) throw new Error(`Unsupported ${file} version ${dv.getUint16(4, true)}`);
+  const hdr = dv.getUint16(6, true);
+  const size = dv.getUint32(8, true);
+  if (hdr !== TERRAIN_DETAIL_HEADER_SIZE || buf.byteLength < hdr + size * size) throw new Error(`${file}: unexpected header or truncated`);
+  const tex = new THREE.DataTexture(new Uint8Array(buf, hdr, size * size), size, size, THREE.RedFormat, THREE.UnsignedByteType);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.unpackAlignment = 1;
+  tex.flipY = false;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 async function loadTerrainTextures(bundle: Bundle, anisotropy: number): Promise<TerrainTextureBundle> {
   const t = bundle.manifest.terrain!;
   const tx = t.textures!;
   const base = new URL(bundle.baseUrl, window.location.href);
-  const [albedoBuf, blendBuf] = await Promise.all([
-    fetchBuffer(new URL(tx.albedo, base).href, tx.albedo),
-    fetchBuffer(new URL(tx.blend, base).href, tx.blend),
+  const get = (rel: string) => fetchBuffer(new URL(rel, base).href, rel);
+  const [albedoBuf, blendBuf, materialBuf, snowBuf, detailBuf] = await Promise.all([
+    get(tx.albedo),
+    get(tx.blend),
+    tx.material ? get(tx.material.file) : Promise.resolve(null),
+    tx.snow ? get(tx.snow.file) : Promise.resolve(null),
+    tx.detail ? get(tx.detail.file) : Promise.resolve(null),
   ]);
 
   // ----- albedo texture array ("TKTA")
   const av = new DataView(albedoBuf);
-  const amagic = String.fromCharCode(av.getUint8(0), av.getUint8(1), av.getUint8(2), av.getUint8(3));
-  if (amagic !== TERRAIN_ALBEDO_MAGIC) throw new Error(`${tx.albedo} has bad magic "${amagic}"`);
+  checkMagic(av, TERRAIN_ALBEDO_MAGIC, tx.albedo);
   if (av.getUint16(4, true) !== 1) throw new Error(`Unsupported ${tx.albedo} version ${av.getUint16(4, true)}`);
   const ahdr = av.getUint16(6, true);
   const layerCount = av.getUint32(8, true);
@@ -110,10 +237,9 @@ async function loadTerrainTextures(bundle: Bundle, anisotropy: number): Promise<
   albedo.anisotropy = anisotropy;
   albedo.needsUpdate = true;
 
-  // ----- per-texel layer-index raster ("TKTB", R8, row 0 = south)
+  // ----- per-texel layer-index raster ("TKTB")
   const bv = new DataView(blendBuf);
-  const bmagic = String.fromCharCode(bv.getUint8(0), bv.getUint8(1), bv.getUint8(2), bv.getUint8(3));
-  if (bmagic !== TERRAIN_BLEND_MAGIC) throw new Error(`${tx.blend} has bad magic "${bmagic}"`);
+  checkMagic(bv, TERRAIN_BLEND_MAGIC, tx.blend);
   if (bv.getUint16(4, true) !== 1) throw new Error(`Unsupported ${tx.blend} version ${bv.getUint16(4, true)}`);
   const bhdr = bv.getUint16(6, true);
   const bw = bv.getUint32(8, true);
@@ -131,30 +257,95 @@ async function loadTerrainTextures(bundle: Bundle, anisotropy: number): Promise<
   blend.colorSpace = THREE.NoColorSpace;
   blend.needsUpdate = true;
 
-  return { albedo, blend, layers: layerCount, size, blendWidth: bw, blendHeight: bh, tileRepeat: tx.tileRepeat };
+  const material = materialBuf && tx.material
+    ? loadMaterialArray(materialBuf, tx.material.file, layerCount, size, anisotropy)
+    : null;
+
+  let snow: TerrainSnowBundle | null = null;
+  if (snowBuf && tx.snow) {
+    snow = loadSnowBundle(snowBuf, tx.snow.file, anisotropy);
+    snow.seasons = tx.snow.seasons;
+  }
+
+  const detail = detailBuf && tx.detail ? loadDetailTexture(detailBuf, tx.detail.file, anisotropy) : null;
+
+  return {
+    albedo, blend, layers: layerCount, size, blendWidth: bw, blendHeight: bh, tileRepeat: tx.tileRepeat,
+    material, snow, detail, detailRepeat: tx.detail?.tileRepeat ?? tx.tileRepeat * 4,
+    uniforms: {}, season: tx.snow?.defaultSeason ?? 'default',
+  };
+}
+
+function makePixelTexture(data: number[], format: THREE.PixelFormat, colorSpace: THREE.ColorSpace): THREE.DataTexture {
+  const tex = new THREE.DataTexture(new Uint8Array(data), 1, 1, format, THREE.UnsignedByteType);
+  tex.colorSpace = colorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function makeTexturedLandMaterial(bundle: Bundle, textures: TerrainTextureBundle): THREE.MeshStandardMaterial {
   const g = bundle.manifest.grid;
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.93, metalness: 0.0, vertexColors: true });
+  const defaultSeason = textures.snow?.seasons.find((s) => s.id === textures.season) ?? textures.snow?.seasons[0];
+  const defaultValue = defaultSeason ? textures.snow!.seasons.indexOf(defaultSeason) : 0;
+
+  // Valid 1×1 placeholders keep every sampler bound when a bundle lacks material/snow/detail data.
+  const fallbackMaterial = new THREE.DataArrayTexture(new Uint8Array([128, 128, 255, 255]), 1, 1, 1);
+  fallbackMaterial.format = THREE.RGBAFormat;
+  fallbackMaterial.type = THREE.UnsignedByteType;
+  fallbackMaterial.colorSpace = THREE.NoColorSpace;
+  fallbackMaterial.needsUpdate = true;
+  const fallbackSnowMask = makePixelTexture([0], THREE.RedFormat, THREE.NoColorSpace);
+  const fallbackSnowAlbedo = makePixelTexture([228, 232, 240, 255], THREE.RGBAFormat, THREE.SRGBColorSpace);
+  const fallbackDetail = makePixelTexture([128], THREE.RedFormat, THREE.NoColorSpace);
+
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTerrainAlbedo: { value: textures.albedo },
+    uTerrainBlend: { value: textures.blend },
+    uTerrainMaterial: { value: textures.material ?? fallbackMaterial },
+    uTerrainSnowMask: { value: textures.snow?.masks[defaultValue] ?? fallbackSnowMask },
+    uTerrainSnowAlbedo: { value: textures.snow?.albedo ?? fallbackSnowAlbedo },
+    uTerrainDetail: { value: textures.detail ?? fallbackDetail },
+    uTerrainGrid: { value: new THREE.Vector4(bundle.width, bundle.height, g.colSpacing, g.rowSpacing) },
+    uTerrainTileFreq: { value: 1 / textures.tileRepeat },
+    uTerrainDetailFreq: { value: 1 / textures.detailRepeat },
+    uTerrainBrightness: { value: 1.4 },
+    uTerrainNormalStrength: { value: textures.material ? TERRAIN_NORMAL_STRENGTH : 0 },
+    uTerrainMaterialStrength: { value: textures.material ? 1 : 0 },
+    uTerrainSnowStrength: { value: textures.snow ? TERRAIN_SNOW_STRENGTH : 0 },
+    uTerrainDetailStrength: { value: textures.detail ? TERRAIN_DETAIL_STRENGTH : 0 },
+  };
+  textures.uniforms = uniforms;
+
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0.0, vertexColors: true });
   mat.name = 'terrain-land-textured';
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTerrainAlbedo = { value: textures.albedo };
-    shader.uniforms.uTerrainBlend = { value: textures.blend };
-    shader.uniforms.uTerrainGrid = { value: new THREE.Vector4(bundle.width, bundle.height, g.colSpacing, g.rowSpacing) };
-    shader.uniforms.uTerrainTileFreq = { value: 1 / textures.tileRepeat };
-    shader.uniforms.uTerrainBrightness = { value: 1.4 };
+    Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vTerrainWorldPos;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;')
+      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNormal;
         uniform sampler2DArray uTerrainAlbedo;
+        uniform sampler2DArray uTerrainMaterial;
         uniform sampler2D uTerrainBlend;
+        uniform sampler2D uTerrainSnowMask;
+        uniform sampler2D uTerrainSnowAlbedo;
+        uniform sampler2D uTerrainDetail;
         uniform vec4 uTerrainGrid; // width, height, colSpacing, rowSpacing
         uniform float uTerrainTileFreq;
-        uniform float uTerrainBrightness;`)
+        uniform float uTerrainDetailFreq;
+        uniform float uTerrainBrightness;
+        uniform float uTerrainNormalStrength;
+        uniform float uTerrainMaterialStrength;
+        uniform float uTerrainSnowStrength;
+        uniform float uTerrainDetailStrength;
+        float gTerrainSnow = 0.0;
+        vec4 gTerrainMat = vec4(0.5, 0.5, 0.75, 1.0);`)
       .replace('#include <color_fragment>', `{
           vec2 gridUv = vec2(
             (vTerrainWorldPos.x / uTerrainGrid.z + uTerrainGrid.x * 0.5) / uTerrainGrid.x,
@@ -163,11 +354,44 @@ function makeTexturedLandMaterial(bundle: Bundle, textures: TerrainTextureBundle
           float layerIdx = floor(texture2D(uTerrainBlend, gridUv).r * 255.0 + 0.5);
           vec2 tileUv = vec2(vTerrainWorldPos.x, -vTerrainWorldPos.z) * uTerrainTileFreq;
           vec3 albedo = texture(uTerrainAlbedo, vec3(tileUv, layerIdx)).rgb;
-          diffuseColor.rgb *= albedo * uTerrainBrightness;
+          gTerrainMat = texture(uTerrainMaterial, vec3(tileUv, layerIdx));
+          float detail = texture2D(uTerrainDetail, vec2(vTerrainWorldPos.x, -vTerrainWorldPos.z) * uTerrainDetailFreq).r;
+          albedo *= mix(1.0, detail * 2.0, uTerrainDetailStrength);
+          albedo *= uTerrainBrightness;
+          float snowMask = texture2D(uTerrainSnowMask, gridUv).r;
+          float snow = smoothstep(0.18, 0.78, snowMask) * uTerrainSnowStrength;
+          gTerrainSnow = snow;
+          vec3 snowCol = texture2D(uTerrainSnowAlbedo, tileUv).rgb * 1.22;
+          albedo = mix(albedo, snowCol, snow);
+          diffuseColor.rgb *= albedo;
         }
-        #include <color_fragment>`);
+        #include <color_fragment>`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        {
+          float matRough = clamp(gTerrainMat.b * 1.18, 0.22, 1.0);
+          float r = mix(roughnessFactor, roughnessFactor * matRough, uTerrainMaterialStrength);
+          roughnessFactor = mix(r, 0.8, gTerrainSnow * 0.85);
+        }`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        {
+          vec2 nxy = gTerrainMat.rg * 2.0 - 1.0;
+          float nz = sqrt(max(0.04, 1.0 - dot(nxy, nxy)));
+          vec3 wn = normalize(vTerrainWorldNormal);
+          vec3 refAxis = abs(wn.x) < 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+          vec3 T = normalize(refAxis - wn * dot(wn, refAxis));
+          vec3 B = cross(wn, T);
+          float ns = uTerrainNormalStrength * (1.0 - 0.35 * gTerrainSnow);
+          vec3 nWorld = normalize(wn * nz + (T * nxy.x + B * nxy.y) * ns);
+          normal = normalize((viewMatrix * vec4(nWorld, 0.0)).xyz);
+        }`)
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+        {
+          float terrainAo = mix(1.0, gTerrainMat.a, uTerrainMaterialStrength);
+          reflectedLight.indirectDiffuse *= terrainAo;
+          reflectedLight.indirectSpecular *= terrainAo;
+        }`);
   };
-  mat.customProgramCacheKey = () => 'tk-terrain-textured';
+  mat.customProgramCacheKey = () => 'tk-terrain-textured-v2';
   return mat;
 }
 
@@ -285,6 +509,7 @@ export async function loadTerrain(bundle: Bundle, opts: TerrainLoadOptions = {})
     heightScale: t.render.heightScale, gridWidth, gridHeight,
     buckets: { land: landCount, sea: seaCount, water: waterCount },
     landPlainMaterial, landTexturedMaterial, seaMaterial, waterMaterial, textures,
+    season: textures?.season ?? t.textures?.snow?.defaultSeason ?? 'default',
   };
 }
 
@@ -294,6 +519,43 @@ export function applyTerrainSurfaceMaterials(layer: TerrainLayer, surface: Terra
   for (const chunk of layer.chunks) {
     if (chunk.kind === MESH_KIND_LAND) chunk.mesh.material = useTex ? layer.landTexturedMaterial! : layer.landPlainMaterial;
   }
+}
+
+/**
+ * Selects the active season for a terrain layer: swaps the seasonal snow mask (when the bundle
+ * has snow data). Returns the applied season id (falls back to the bundle default / 'default').
+ */
+export function setTerrainSeason(layer: TerrainLayer, seasonId: string): string {
+  const tx = layer.textures;
+  const snow = tx?.snow;
+  if (tx && snow) {
+    const idx = snow.seasons.findIndex((s) => s.id === seasonId);
+    const useIdx = idx >= 0 ? idx : Math.max(0, snow.seasons.findIndex((s) => s.id === 'default'));
+    if (snow.seasons.length && useIdx >= 0) {
+      tx.uniforms.uTerrainSnowMask.value = snow.masks[Math.min(useIdx, snow.masks.length - 1)];
+      tx.season = snow.seasons[useIdx].id;
+      layer.season = tx.season;
+      return tx.season;
+    }
+  }
+  layer.season = seasonId;
+  return seasonId;
+}
+
+/** Enables/disables the packed normal + roughness + occlusion material maps. */
+export function setTerrainNormalMaps(layer: TerrainLayer, enabled: boolean): void {
+  const tx = layer.textures;
+  if (!tx) return;
+  const on = enabled && tx.material !== null;
+  tx.uniforms.uTerrainNormalStrength.value = on ? TERRAIN_NORMAL_STRENGTH : 0;
+  tx.uniforms.uTerrainMaterialStrength.value = on ? 1 : 0;
+}
+
+/** Enables/disables the macro detail overlay. */
+export function setTerrainDetail(layer: TerrainLayer, enabled: boolean): void {
+  const tx = layer.textures;
+  if (!tx) return;
+  tx.uniforms.uTerrainDetailStrength.value = enabled && tx.detail !== null ? TERRAIN_DETAIL_STRENGTH : 0;
 }
 
 /**

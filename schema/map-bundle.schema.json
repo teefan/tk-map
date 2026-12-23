@@ -594,6 +594,133 @@
                   }
                 }
               }
+            },
+            "material": {
+              "type": "object",
+              "required": [
+                "file",
+                "counts",
+                "layout"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "counts": {
+                  "type": "object",
+                  "required": [
+                    "layers",
+                    "size"
+                  ],
+                  "properties": {
+                    "layers": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "layout": {
+                  "type": "string",
+                  "const": "normal.xy_roughness_occlusion"
+                }
+              }
+            },
+            "snow": {
+              "type": "object",
+              "required": [
+                "file",
+                "counts",
+                "defaultSeason",
+                "seasons"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "counts": {
+                  "type": "object",
+                  "required": [
+                    "seasons",
+                    "width",
+                    "height",
+                    "texelsPerCell",
+                    "albedoSize"
+                  ],
+                  "properties": {
+                    "seasons": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "texelsPerCell": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "albedoSize": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                "defaultSeason": {
+                  "type": "string"
+                },
+                "seasons": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "name",
+                      "source"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "detail": {
+              "type": "object",
+              "required": [
+                "file",
+                "size",
+                "tileRepeat"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "tileRepeat": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              }
             }
           }
         }
@@ -699,6 +826,16 @@
             "textureSize": {
               "type": "integer",
               "minimum": 1
+            }
+          }
+        },
+        "seasonTextures": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
             }
           }
         }
