@@ -1,0 +1,561 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { Bundle, CategoricalLayer, LayerDef, PointsLayer, RegionInfo, ViewMode } from './types';
+import { NONE_U16 } from './types';
+import {
+  hexWorldX, hexWorldZ, makeFrame, rectSize, rectToHexIndex, rectWorldX, rectWorldZ, worldToHexIndex,
+  type GridFrame,
+} from './hexmath';
+import { HexBoard } from './hexboard';
+import { buildEdgeLayer } from './edges';
+import { buildPoints } from './points';
+import { LabelLayer, type LabelPoint } from './labels';
+import { Minimap, type MiniCorner } from './minimap';
+
+export interface HoverInfo {
+  hexIndex: number;
+  regionId: number;
+  region?: RegionInfo;
+  groundLabel: string;
+  climateLabel: string;
+  col: number;
+  row: number;
+  clientX: number;
+  clientY: number;
+}
+
+export interface Selection {
+  regionId: number;
+  hexIndex: number;
+}
+
+export interface ViewerCallbacks {
+  onHover: (info: HoverInfo | null) => void;
+  onSelect: (sel: Selection | null) => void;
+  onModeChange?: (mode: ViewMode) => void;
+}
+
+export interface ViewerInit {
+  canvas: HTMLCanvasElement;
+  stage: HTMLElement;
+  labelsEl: HTMLElement;
+  minimapCanvas: HTMLCanvasElement;
+  bundle: Bundle;
+  callbacks: ViewerCallbacks;
+}
+
+/**
+ * three.js map renderer. Everything it draws comes from the MapBundle + manifest:
+ *  - instanced hex prisms coloured by the active categorical layer
+ *  - ribbon edge/network layers (borders, roads, rivers, trade routes)
+ *  - point pins (settlements/ports, AOIs) + collision-culled HTML labels
+ *  - optional "paper map" raster plane
+ *  - minimap, hover tooltip + analytic hex picking
+ */
+export class MapViewer {
+  readonly bundle: Bundle;
+  private readonly grid: Bundle['manifest']['grid'];
+  private readonly frame: GridFrame;
+  private readonly opts: ViewerInit;
+
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly controls: OrbitControls;
+
+  private readonly board: HexBoard;
+  private readonly edgeMeshes = new Map<string, THREE.Mesh>();
+  private readonly pointGroups = new Map<string, THREE.Object3D>();
+  private readonly layerDefs = new Map<string, LayerDef>();
+  private readonly layerVisible = new Map<string, boolean>();
+  private baseLayer: CategoricalLayer;
+  private readonly labelMaps: Record<'ground' | 'climate' | 'attrition', Map<number, string>>;
+
+  private paperMesh: THREE.Mesh | null = null;
+  private mode: ViewMode = 'hex';
+  private selectedRegion = -1;
+  private selectedHex = -1;
+
+  private readonly labels: LabelLayer;
+  private readonly minimap: Minimap;
+  private readonly settlementPoints: LabelPoint[];
+  private readonly aoiPoints: LabelPoint[];
+
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly ndc = new THREE.Vector2();
+  private pointer: { x: number; y: number } | null = null;
+  private pointerDirty = false;
+  private downInfo: { x: number; y: number; t: number } | null = null;
+  private hoverIndex = -1;
+
+  private tween: {
+    t0: number; dur: number;
+    fromPos: THREE.Vector3; toPos: THREE.Vector3;
+    fromTarget: THREE.Vector3; toTarget: THREE.Vector3;
+  } | null = null;
+
+  private needsOverlay = true;
+  private viewW = 1;
+  private viewH = 1;
+
+  constructor(init: ViewerInit) {
+    this.opts = init;
+    this.bundle = init.bundle;
+    this.grid = init.bundle.manifest.grid;
+    this.frame = makeFrame(this.grid);
+    const m = init.bundle.manifest;
+
+    // ----- renderer / scene / camera
+    this.renderer = new THREE.WebGLRenderer({ canvas: init.canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(40, 1, 2, 16000);
+
+    const hemi = new THREE.HemisphereLight(0xcfe4ff, 0x18222e, 1.15);
+    const sun = new THREE.DirectionalLight(0xfff1d6, 2.15);
+    sun.position.set(-420, 820, 380);
+    this.scene.add(hemi, sun, sun.target);
+
+    this.controls = new OrbitControls(this.camera, init.canvas);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.085;
+    this.controls.screenSpacePanning = false;
+    this.controls.minDistance = 25;
+    this.controls.maxDistance = 3400;
+    this.controls.minPolarAngle = 0.0001;
+    this.controls.maxPolarAngle = 1.48;
+    this.controls.rotateSpeed = 0.55;
+    this.controls.zoomSpeed = 0.85;
+    this.controls.panSpeed = 0.9;
+    this.controls.addEventListener('change', () => { this.needsOverlay = true; });
+
+    // ----- layers from the manifest
+    this.board = new HexBoard(init.bundle, this.frame);
+    this.scene.add(this.board.mesh);
+
+    for (const def of m.layers) {
+      this.layerDefs.set(def.id, def);
+      this.layerVisible.set(def.id, def.defaultVisible);
+      if (def.kind === 'hex-edge') {
+        const mesh = buildEdgeLayer(init.bundle, this.frame, def);
+        if (mesh) {
+          mesh.visible = def.defaultVisible;
+          this.edgeMeshes.set(def.id, mesh);
+          this.scene.add(mesh);
+        }
+      }
+    }
+    const pointLayers = m.layers.filter((l): l is PointsLayer => l.kind === 'points');
+    const pts = buildPoints(init.bundle, this.frame, pointLayers);
+    for (const [id, g] of pts.groups) {
+      this.pointGroups.set(id, g);
+      this.scene.add(g);
+    }
+    this.settlementPoints = pts.settlementPoints;
+    this.aoiPoints = pts.aoiPoints;
+
+    const categorical = m.layers.filter((l): l is CategoricalLayer => l.kind === 'hex-categorical');
+    this.baseLayer = categorical.find((l) => l.defaultVisible) ?? categorical[0];
+    this.labelMaps = { ground: new Map(), climate: new Map(), attrition: new Map() };
+    for (const layer of categorical) {
+      const map = new Map<number, string>();
+      for (const p of layer.palette) map.set(p.value, p.label);
+      this.labelMaps[layer.field] = map;
+    }
+    this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, -1);
+
+    // ----- labels + minimap
+    this.labels = new LabelLayer(init.labelsEl, this.settlementPoints, this.aoiPoints, (p) => this.onLabelPick(p));
+    for (const def of pointLayers) {
+      if (!def.defaultVisible) this.labels.setGroupVisible(def.source, false);
+    }
+    this.minimap = new Minimap(init.minimapCanvas, init.bundle, this.frame);
+    this.minimap.setBase(this.baseLayer.field, this.baseLayer.palette);
+
+    // ----- events, sizing, camera
+    this.bindEvents(init.canvas, init.minimapCanvas);
+    new ResizeObserver(() => this.resize()).observe(init.stage);
+    this.resize();
+    this.resetView(false);
+    this.renderer.setAnimationLoop((now) => this.frameTick(now));
+  }
+
+  // ------------------------------------------------------------------ setup helpers
+
+  private bindEvents(canvas: HTMLCanvasElement, mini: HTMLCanvasElement): void {
+    canvas.addEventListener('pointermove', (e) => {
+      this.pointer = { x: e.clientX, y: e.clientY };
+      this.pointerDirty = true;
+    });
+    canvas.addEventListener('pointerleave', () => {
+      this.pointer = null;
+      this.pointerDirty = false;
+      this.hoverIndex = -1;
+      this.opts.callbacks.onHover(null);
+    });
+    canvas.addEventListener('pointerdown', (e) => {
+      this.cancelTween();
+      if (e.button === 0) this.downInfo = { x: e.clientX, y: e.clientY, t: performance.now() };
+      this.opts.callbacks.onHover(null);
+    });
+    canvas.addEventListener('pointerup', (e) => {
+      const d = this.downInfo;
+      this.downInfo = null;
+      if (e.button !== 0 || !d) return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5 && performance.now() - d.t < 600) {
+        const idx = this.groundHexAt(e.clientX, e.clientY);
+        if (idx >= 0) this.selectHex(idx);
+      }
+      this.pointerDirty = true;
+    });
+
+    // minimap drag-to-jump
+    let dragging = false;
+    const jump = (e: PointerEvent) => {
+      const r = mini.getBoundingClientRect();
+      const px = ((e.clientX - r.left) / r.width) * mini.width;
+      const py = ((e.clientY - r.top) / r.height) * mini.height;
+      const w = this.minimap.miniToWorld(px, py, this.mode);
+      this.moveTarget(w.x, w.z);
+    };
+    mini.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      dragging = true;
+      this.cancelTween();
+      try { mini.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      jump(e);
+    });
+    mini.addEventListener('pointermove', (e) => { if (dragging) jump(e); });
+    const endDrag = (e: PointerEvent) => {
+      dragging = false;
+      try { mini.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    };
+    mini.addEventListener('pointerup', endDrag);
+    mini.addEventListener('pointercancel', endDrag);
+  }
+
+  private resize(): void {
+    const stage = this.opts.stage;
+    const w = stage.clientWidth, h = stage.clientHeight;
+    if (!w || !h) return;
+    this.viewW = w;
+    this.viewH = h;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.needsOverlay = true;
+  }
+
+  /** Loads the optional illustrated "paper map" raster into a plane at the map's world rect. */
+  async initRaster(): Promise<void> {
+    const rel = this.bundle.manifest.raster?.overlay;
+    if (!rel) return;
+    try {
+      const base = new URL(this.bundle.baseUrl, window.location.href);
+      const tex = await new THREE.TextureLoader().loadAsync(new URL(rel, base).href);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+      const { w, h } = rectSize(this.grid);
+      const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(w, h),
+        new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }),
+      );
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = -0.02;
+      mesh.visible = this.mode === 'paper';
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      this.scene.add(mesh);
+      this.paperMesh = mesh;
+      this.needsOverlay = true;
+    } catch (e) {
+      console.warn('Could not load the paper-map raster:', e);
+    }
+  }
+
+  // ------------------------------------------------------------------ public API
+
+  setBaseStyle(id: string): void {
+    const def = this.layerDefs.get(id);
+    if (!def || def.kind !== 'hex-categorical') return;
+    this.baseLayer = def;
+    this.board.updateColors(def.field, def.palette, this.selectedRegion);
+    this.minimap.setBase(def.field, def.palette);
+    this.needsOverlay = true;
+  }
+
+  setLayerVisible(id: string, visible: boolean): void {
+    const def = this.layerDefs.get(id);
+    if (!def) return;
+    this.layerVisible.set(id, visible);
+    const edge = this.edgeMeshes.get(id);
+    if (edge) edge.visible = visible && this.mode === 'hex';
+    const pins = this.pointGroups.get(id);
+    if (pins) pins.visible = visible && this.mode === 'hex';
+    if (def.kind === 'points') this.labels.setGroupVisible(def.source, visible);
+    this.needsOverlay = true;
+  }
+
+  setMode(mode: ViewMode): void {
+    if (mode !== 'hex' && !this.paperMesh) return;
+    if (this.mode === mode) return;
+    this.mode = mode;
+    this.applyModeVisibility();
+    this.opts.callbacks.onModeChange?.(mode);
+    this.needsOverlay = true;
+  }
+
+  private applyModeVisibility(): void {
+    const hex = this.mode === 'hex';
+    this.board.mesh.visible = hex;
+    for (const [id, mesh] of this.edgeMeshes) mesh.visible = hex && (this.layerVisible.get(id) ?? true);
+    for (const [id, g] of this.pointGroups) g.visible = hex && (this.layerVisible.get(id) ?? true);
+    if (this.paperMesh) this.paperMesh.visible = !hex;
+  }
+
+  selectHex(hexIndex: number, labelKey: string | null = null): void {
+    if (hexIndex < 0 || hexIndex >= this.bundle.count) return;
+    const rid = this.bundle.region[hexIndex];
+    this.selectedHex = hexIndex;
+    this.selectedRegion = rid === NONE_U16 ? -1 : rid;
+    this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, this.selectedRegion);
+    this.labels.setSelected(labelKey);
+    this.needsOverlay = true;
+    this.opts.callbacks.onSelect({ regionId: this.selectedRegion, hexIndex });
+  }
+
+  selectRegion(regionId: number | null, labelKey: string | null = null): void {
+    if (regionId == null || regionId < 0 || regionId >= this.bundle.regions.length) {
+      this.selectedRegion = -1;
+      this.selectedHex = -1;
+      this.labels.setSelected(null);
+      this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, -1);
+      this.needsOverlay = true;
+      this.opts.callbacks.onSelect(null);
+      return;
+    }
+    this.selectedRegion = regionId;
+    this.selectedHex = -1;
+    this.labels.setSelected(labelKey);
+    this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, regionId);
+    this.needsOverlay = true;
+    this.opts.callbacks.onSelect({ regionId, hexIndex: -1 });
+  }
+
+  focusRegion(regionId: number): void {
+    const r = this.bundle.regions[regionId];
+    if (!r) return;
+    this.selectRegion(regionId);
+    this.flyToCell(r.centroid.col, r.centroid.row, 560);
+  }
+
+  flyToCell(col: number, row: number, dist?: number): void {
+    let x: number, z: number;
+    if (this.mode === 'paper') {
+      x = rectWorldX(col, this.grid);
+      z = rectWorldZ(row, this.grid);
+    } else {
+      x = hexWorldX(col, this.grid, this.frame);
+      z = hexWorldZ(col, row, this.grid, this.frame);
+    }
+    const target = new THREE.Vector3(x, 0, z);
+    const cur = this.controls.getDistance();
+    const d = dist ?? Math.min(560, Math.max(200, cur));
+    const dir = this.camera.position.clone().sub(this.controls.target);
+    if (dir.lengthSq() < 1e-6) dir.set(0, 1, 0.9);
+    dir.normalize();
+    if (dir.y < 0.34) { dir.y = 0.34; dir.normalize(); }
+    const pos = target.clone().addScaledVector(dir, d);
+    this.flyTo(target, pos, 720);
+  }
+
+  topView(): void {
+    const target = this.controls.target.clone();
+    const dist = Math.max(this.controls.getDistance(), this.frame.halfH * 2.75);
+    this.flyTo(target, new THREE.Vector3(target.x, target.y + dist, target.z + 0.01), 650);
+  }
+
+  resetView(animate = true): void {
+    const target = new THREE.Vector3(0, 0, 0);
+    const pos = new THREE.Vector3(0, this.frame.halfH * 2.72, this.frame.halfH * 2.02);
+    if (animate) this.flyTo(target, pos, 650);
+    else {
+      this.controls.target.copy(target);
+      this.camera.position.copy(pos);
+      this.camera.lookAt(target);
+      this.controls.update();
+      this.needsOverlay = true;
+    }
+  }
+
+  // ------------------------------------------------------------------ camera tween
+
+  private flyTo(target: THREE.Vector3, pos: THREE.Vector3, dur: number): void {
+    this.tween = {
+      t0: performance.now(), dur,
+      fromPos: this.camera.position.clone(), toPos: pos.clone(),
+      fromTarget: this.controls.target.clone(), toTarget: target.clone(),
+    };
+    this.controls.enabled = false;
+  }
+
+  private cancelTween(): void {
+    if (!this.tween) return;
+    this.tween = null;
+    this.controls.enabled = true;
+    this.controls.update();
+  }
+
+  private moveTarget(x: number, z: number): void {
+    const dx = x - this.controls.target.x;
+    const dz = z - this.controls.target.z;
+    this.controls.target.x = x;
+    this.controls.target.z = z;
+    this.camera.position.x += dx;
+    this.camera.position.z += dz;
+    this.controls.update();
+    this.needsOverlay = true;
+  }
+
+  // ------------------------------------------------------------------ labels + minimap + hover
+
+  private onLabelPick(p: LabelPoint): void {
+    const idx = Math.max(0, Math.min(this.bundle.count - 1, p.row * this.bundle.width + p.col));
+    this.flyToCell(p.col, p.row, 300);
+    const ridAt = this.bundle.region[idx];
+    const rid = p.regionId >= 0 ? p.regionId : ridAt === NONE_U16 ? -1 : ridAt;
+    if (rid >= 0) {
+      this.selectedRegion = rid;
+      this.selectedHex = idx;
+      this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, rid);
+      this.labels.setSelected(p.key);
+      this.needsOverlay = true;
+      this.opts.callbacks.onSelect({ regionId: rid, hexIndex: idx });
+    } else {
+      this.selectHex(idx, p.key);
+    }
+  }
+
+  private pointWorld(p: LabelPoint): { x: number; y: number; z: number } {
+    if (this.mode === 'paper') {
+      return { x: rectWorldX(p.col, this.grid), y: 0.05, z: rectWorldZ(p.row, this.grid) };
+    }
+    const idx = Math.max(0, Math.min(this.bundle.count - 1, p.row * this.bundle.width + p.col));
+    return {
+      x: hexWorldX(p.col, this.grid, this.frame),
+      y: this.bundle.topY[idx] + 0.86,
+      z: hexWorldZ(p.col, p.row, this.grid, this.frame),
+    };
+  }
+
+  private updateLabels(): void {
+    const dist = this.controls.getDistance();
+    this.labels.update(this.camera, this.viewW, this.viewH, (p) => this.pointWorld(p), dist < 430);
+  }
+
+  private updateMinimap(): void {
+    const corners: Array<MiniCorner | null> = [];
+    for (const [nx, ny] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+      const p = this.rayGroundNdc(nx, ny, 0.2);
+      corners.push(p ? { x: p.x, z: p.z } : null);
+    }
+    const centroid = this.selectedRegion >= 0 ? this.bundle.regions[this.selectedRegion]?.centroid ?? null : null;
+    this.minimap.draw(this.mode, { x: this.controls.target.x, z: this.controls.target.z }, corners, centroid);
+  }
+
+  private rayGroundNdc(nx: number, ny: number, y: number): THREE.Vector3 | null {
+    this.ndc.set(nx, ny);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const ray = this.raycaster.ray;
+    if (Math.abs(ray.direction.y) < 1e-7) return null;
+    const t = (y - ray.origin.y) / ray.direction.y;
+    if (t <= 0) return null;
+    return ray.origin.clone().addScaledVector(ray.direction, t);
+  }
+
+  private rayGroundClient(clientX: number, clientY: number, y: number): THREE.Vector3 | null {
+    const canvas = this.opts.canvas;
+    const rect = canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+    return this.rayGroundNdc(nx, ny, y);
+  }
+
+  private groundHexAt(clientX: number, clientY: number): number {
+    const p0 = this.rayGroundClient(clientX, clientY, 0.2);
+    if (!p0) return -1;
+    let idx = this.mode === 'paper'
+      ? rectToHexIndex(p0.x, p0.z, this.grid)
+      : worldToHexIndex(p0.x, p0.z, this.grid, this.frame);
+    if (idx < 0 || this.mode === 'paper') return idx;
+    // Refine using the actual top height of the candidate hex (2 passes handle raised terrain).
+    for (let pass = 0; pass < 2; pass++) {
+      const p = this.rayGroundClient(clientX, clientY, this.bundle.topY[idx]);
+      if (!p) break;
+      const ni = worldToHexIndex(p.x, p.z, this.grid, this.frame);
+      if (ni < 0 || ni === idx) break;
+      idx = ni;
+    }
+    return idx;
+  }
+
+  private processHover(): void {
+    if (!this.pointer || this.downInfo) return;
+    const idx = this.groundHexAt(this.pointer.x, this.pointer.y);
+    if (idx < 0) {
+      if (this.hoverIndex !== -1) {
+        this.hoverIndex = -1;
+        this.opts.callbacks.onHover(null);
+      }
+      return;
+    }
+    this.hoverIndex = idx;
+    const W = this.bundle.width;
+    const col = idx % W;
+    const row = (idx / W) | 0;
+    const rid = this.bundle.region[idx];
+    const gVal = this.bundle.ground[idx];
+    const cVal = this.bundle.climate[idx];
+    this.opts.callbacks.onHover({
+      hexIndex: idx,
+      regionId: rid === NONE_U16 ? -1 : rid,
+      region: rid === NONE_U16 ? undefined : this.bundle.regions[rid],
+      groundLabel: gVal === 0xff ? '—' : this.labelMaps.ground.get(gVal) ?? '—',
+      climateLabel: cVal === 0xff ? '—' : this.labelMaps.climate.get(cVal) ?? '—',
+      col, row,
+      clientX: this.pointer.x, clientY: this.pointer.y,
+    });
+  }
+
+  // ------------------------------------------------------------------ loop
+
+  private frameTick(now: number): void {
+    if (this.tween) {
+      const tw = this.tween;
+      const k = Math.min(1, (now - tw.t0) / tw.dur);
+      const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+      this.camera.position.lerpVectors(tw.fromPos, tw.toPos, e);
+      this.controls.target.lerpVectors(tw.fromTarget, tw.toTarget, e);
+      this.camera.lookAt(this.controls.target);
+      this.needsOverlay = true;
+      if (k >= 1) {
+        this.tween = null;
+        this.controls.enabled = true;
+        this.controls.update();
+      }
+    } else {
+      this.controls.update();
+    }
+    this.renderer.render(this.scene, this.camera);
+    if (this.needsOverlay) {
+      this.needsOverlay = false;
+      this.updateLabels();
+      this.updateMinimap();
+    }
+    if (this.pointerDirty) {
+      this.pointerDirty = false;
+      this.processHover();
+    }
+  }
+}

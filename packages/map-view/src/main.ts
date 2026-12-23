@@ -1,0 +1,406 @@
+import './style.css';
+import { loadBundle } from './bundle';
+import { MapViewer, type HoverInfo, type Selection } from './viewer';
+import type { Bundle, CategoricalLayer, PaletteEntry, ViewMode } from './types';
+import {
+  FLAG_BEACH, FLAG_BRIDGE, FLAG_CLIFF, FLAG_IMPASSABLE, FLAG_SEA, FLAG_SPRAWL, NONE_U16,
+} from './types';
+import { popcount6 } from './hexmath';
+
+const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => document.querySelector(sel) as T;
+const $$ = <T extends HTMLElement = HTMLElement>(sel: string): T[] => Array.from(document.querySelectorAll(sel)) as T[];
+const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+
+function setLoading(text: string): void {
+  const el = $('#loading-text');
+  if (el) el.textContent = text;
+}
+function hideLoading(): void {
+  const el = $('#loading');
+  if (el) el.style.display = 'none';
+}
+function showError(msg: string): void {
+  const el = $('#loading');
+  if (!el) return;
+  el.innerHTML = `<div style="max-width:560px;text-align:center;line-height:1.65">
+    <strong style="color:#ffd0d0;font-size:15px">Could not load the map bundle</strong><br>
+    <span style="color:#8ea3b8">${esc(msg)}</span><br><br>
+    <span style="color:#5f7389;font-size:12px">Build one with <code>npm run bundle:3k -- --hex … --out ~/.local/share/tk-master/maps/&lt;map&gt;</code></span>
+  </div>`;
+}
+
+interface SearchItem {
+  kind: 'region' | 'settlement' | 'port' | 'aoi';
+  name: string;
+  sub: string;
+  col: number;
+  row: number;
+  regionId: number;
+  color: string;
+  labelKey?: string;
+}
+
+async function boot(): Promise<void> {
+  const params = new URLSearchParams(location.search);
+  const bundleUrl = params.get('bundle') || '/maps/3k_dlc07_main_map/';
+  setLoading('Loading map bundle…');
+
+  let bundle: Bundle;
+  try {
+    bundle = await loadBundle(bundleUrl);
+  } catch (e) {
+    showError((e as Error).message);
+    return;
+  }
+  await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  setLoading('Building 3D map…');
+
+  const stage = $('#stage');
+  const labelsEl = $('#labels');
+  const paletteByField = new Map<string, Map<number, PaletteEntry>>();
+  for (const layer of bundle.manifest.layers) {
+    if (layer.kind === 'hex-categorical') {
+      const m = new Map<number, PaletteEntry>();
+      for (const p of layer.palette) m.set(p.value, p);
+      paletteByField.set(layer.field, m);
+    }
+  }
+  const label = (field: 'ground' | 'climate' | 'attrition', value: number): string => {
+    if (value === 0xff) return '—';
+    return paletteByField.get(field)?.get(value)?.label ?? '—';
+  };
+
+  // ---- inspector rendering (needs bundle + label helper)
+  let viewer: MapViewer;
+  const renderInspector = (sel: Selection | null): void => {
+    const host = $('#inspector');
+    if (!sel || (sel.regionId < 0 && sel.hexIndex < 0)) { host.innerHTML = emptyInspectorHtml(bundle); return; }
+    const region = sel.regionId >= 0 ? bundle.regions[sel.regionId] : undefined;
+    let html = '';
+    if (region) {
+      const chips: string[] = [];
+      chips.push(region.isSea ? '<span class="tag tag-info">Sea region</span>' : '<span class="tag tag-jade">Land region</span>');
+      if (region.isCapital) chips.push('<span class="tag tag-gold">Provincial capital</span>');
+      chips.push(region.playable ? '<span class="tag tag-jade">Playable</span>' : '<span class="tag tag-muted">Non-playable</span>');
+      html += `<div class="insp-title"><span class="dot-colour" style="background:${esc(region.colour)}"></span>${esc(region.name)}</div>
+        <div class="insp-sub">${esc(region.provinceName ? `${region.provinceName} province` : 'No province')} · ${region.hexCount.toLocaleString()} hexes</div>
+        <div class="chips">${chips.join('')}</div>
+        <dl class="kv">
+          <dt>Region key</dt><dd class="mono">${esc(region.key)}</dd>
+          <dt>Colour</dt><dd class="mono">${esc(region.colour)}</dd>
+          <dt>Centroid</dt><dd>col ${region.centroid.col}, row ${region.centroid.row}</dd>
+        </dl>`;
+    } else {
+      html += `<div class="insp-title">Unassigned area</div><div class="insp-sub">This hex belongs to no region.</div>`;
+    }
+    if (sel.hexIndex >= 0) html += hexSectionHtml(bundle, sel.hexIndex, label);
+    html += `<div class="insp-actions">
+      ${region ? '<button class="btn btn-sm" id="insp-focus" type="button">Focus region</button>' : ''}
+      <button class="btn btn-sm" id="insp-clear" type="button">Clear</button>
+    </div>`;
+    host.innerHTML = html;
+    $('#insp-focus')?.addEventListener('click', () => { if (region) viewer.focusRegion(region.id); });
+    $('#insp-clear')?.addEventListener('click', () => viewer.selectRegion(null));
+  };
+
+  // ---- hover tooltip rendering
+  const renderHover = (info: HoverInfo | null): void => {
+    const tip = $('#tooltip');
+    if (!info) { tip.hidden = true; return; }
+    const reg = info.region;
+    tip.innerHTML = `<div class="t-name"><span class="t-dot" style="background:${esc(reg?.colour ?? '#555')}"></span>${esc(reg?.name ?? 'Unassigned area')}</div>
+      <div class="t-row">${esc(info.groundLabel)}${info.climateLabel !== '—' ? ` · ${esc(info.climateLabel)} climate` : ''}</div>
+      <div class="t-row">col ${info.col}, row ${info.row} — click to inspect</div>`;
+    tip.hidden = false;
+    const rect = stage.getBoundingClientRect();
+    let x = info.clientX - rect.left + 16;
+    let y = info.clientY - rect.top + 16;
+    const tw = tip.offsetWidth || 210;
+    const th = tip.offsetHeight || 66;
+    if (x + tw > rect.width - 8) x = info.clientX - rect.left - tw - 12;
+    if (y + th > rect.height - 8) y = info.clientY - rect.top - th - 12;
+    tip.style.left = `${Math.max(6, x)}px`;
+    tip.style.top = `${Math.max(6, y)}px`;
+  };
+
+  try {
+    viewer = new MapViewer({
+      canvas: $('#canvas') as HTMLCanvasElement,
+      stage,
+      labelsEl,
+      minimapCanvas: $('#minimap') as HTMLCanvasElement,
+      bundle,
+      callbacks: {
+        onHover: renderHover,
+        onSelect: renderInspector,
+        onModeChange: (mode) => syncModeButtons(mode),
+      },
+    });
+  } catch (e) {
+    showError(`The 3D renderer failed to start: ${(e as Error).message}`);
+    return;
+  }
+  await viewer.initRaster();
+  hideLoading();
+
+  // ---- header / footer chrome
+  const m = bundle.manifest;
+  document.title = `${m.title} · TK Map`;
+  $('#map-title').textContent = m.title;
+  $('#map-sub').textContent = `${m.grid.width}×${m.grid.height} · ${m.counts.hexes.toLocaleString()} hexes`;
+  $('#left-stats').textContent = `${m.counts.regions} regions · ${m.counts.settlements} settlements · ${m.counts.ports} ports · ${m.counts.areasOfInterest} AOIs`;
+  $('#bundle-info').innerHTML = `${esc(m.mapId)} · ${esc(m.game)} · schema v${m.schemaVersion}<br>${m.source.rpfmDb ? 'names & colours: game DB via RPFM' : 'offline build (fallback names)'} · built ${esc(new Date(m.builtAt).toLocaleDateString())}`;
+
+  // ---- left panel: base styles / overlays / modes / legend
+  const catLayers = m.layers.filter((l): l is CategoricalLayer => l.kind === 'hex-categorical');
+  const initialBase = catLayers.find((l) => l.defaultVisible) ?? catLayers[0];
+
+  const baseEl = $('#base-options');
+  baseEl.innerHTML = catLayers.map((l) =>
+    `<label class="option" title="${esc(l.description ?? '')}"><input type="radio" name="base" value="${esc(l.id)}" ${l.id === initialBase.id ? 'checked' : ''}><span class="opt-name">${esc(l.name)}</span></label>`).join('');
+  baseEl.addEventListener('change', (e) => {
+    const input = e.target as HTMLInputElement;
+    if (input.name !== 'base' || !input.checked) return;
+    viewer.setBaseStyle(input.value);
+    const layer = catLayers.find((l) => l.id === input.value);
+    if (layer) updateLegend(layer);
+  });
+
+  const updateLegend = (layer: CategoricalLayer): void => {
+    const el = $('#legend');
+    const groups: Array<[string, PaletteEntry[]]> = layer.field === 'ground'
+      ? [['Land', layer.palette.filter((p) => p.group !== 'sea')], ['Sea', layer.palette.filter((p) => p.group === 'sea')]]
+      : [['', layer.palette]];
+    let html = '';
+    for (const [title, entries] of groups) {
+      if (!entries.length) continue;
+      if (title) html += `<div class="leg-head">${esc(title)}</div>`;
+      html += entries.map((p) => `<div class="leg-item"><span class="swatch" style="background:${esc(p.color)}"></span><span title="${esc(p.label)}">${esc(p.label)}</span></div>`).join('');
+    }
+    el.innerHTML = html;
+  };
+  updateLegend(initialBase);
+
+  const overlayEl = $('#layer-options');
+  overlayEl.innerHTML = m.layers.filter((l) => l.kind !== 'hex-categorical').map((l) => {
+    const swatch = l.kind === 'hex-edge' ? l.color : (l.types[0]?.color ?? '#888888');
+    return `<label class="option" title="${esc(l.description ?? '')}">
+      <input type="checkbox" data-layer="${esc(l.id)}" ${l.defaultVisible ? 'checked' : ''}>
+      <span class="swatch" style="background:${esc(swatch)}"></span>
+      <span class="opt-name">${esc(l.name)}</span>
+    </label>`;
+  }).join('');
+  overlayEl.addEventListener('change', (e) => {
+    const input = e.target as HTMLInputElement;
+    const id = input.dataset.layer;
+    if (id) viewer.setLayerVisible(id, input.checked);
+  });
+
+  const hasPaper = Boolean(m.raster?.overlay);
+  const modeEl = $('#mode-options');
+  modeEl.innerHTML = `
+    <button type="button" data-mode="hex" class="active">Hex board</button>
+    <button type="button" data-mode="paper" ${hasPaper ? '' : 'disabled title="No raster overlay in this bundle"'}>Illustrated map</button>`;
+  modeEl.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest('button[data-mode]') as HTMLButtonElement | null;
+    if (!btn || btn.disabled) return;
+    viewer.setMode(btn.dataset.mode as ViewMode);
+  });
+
+  // ---- stage buttons
+  $('#btn-top').addEventListener('click', () => viewer.topView());
+  $('#btn-reset').addEventListener('click', () => viewer.resetView());
+
+  // ---- search
+  const searchItems = buildSearchIndex(bundle);
+  const searchInput = $('#search') as HTMLInputElement;
+  const resultsEl = $('#search-results');
+  let activeIndex = -1;
+  let currentHits: SearchItem[] = [];
+
+  const closeResults = (): void => { resultsEl.hidden = true; activeIndex = -1; };
+  const choose = (item: SearchItem): void => {
+    closeResults();
+    searchInput.value = item.name;
+    searchInput.blur();
+    const idx = item.row * bundle.width + item.col;
+    if (item.kind === 'region') {
+      viewer.flyToCell(item.col, item.row, 620);
+      viewer.selectRegion(item.regionId);
+    } else {
+      viewer.flyToCell(item.col, item.row, 320);
+      viewer.selectHex(idx, item.labelKey ?? null);
+    }
+  };
+  const renderResults = (): void => {
+    if (!currentHits.length) {
+      resultsEl.innerHTML = `<div class="search-empty">No match. Try a region, settlement or area of interest name.</div>`;
+      resultsEl.hidden = false;
+      return;
+    }
+    resultsEl.innerHTML = currentHits.map((it, i) => `<div class="search-hit ${i === activeIndex ? 'active' : ''}" data-idx="${i}">
+      <span class="h-dot" style="background:${esc(it.color)}"></span>
+      <span class="h-main"><div class="h-name">${esc(it.name)}</div><div class="h-sub">${esc(it.sub)}</div></span>
+      <span class="h-kind">${esc(it.kind === 'aoi' ? 'AOI' : it.kind)}</span>
+    </div>`).join('');
+    resultsEl.hidden = false;
+  };
+  searchInput.addEventListener('input', () => {
+    const q = searchInput.value.trim().toLowerCase();
+    activeIndex = -1;
+    if (!q) { closeResults(); return; }
+    const starts: SearchItem[] = [];
+    const includes: SearchItem[] = [];
+    for (const it of searchItems) {
+      const n = it.name.toLowerCase();
+      if (n.startsWith(q)) starts.push(it);
+      else if (n.includes(q) || it.sub.toLowerCase().includes(q)) includes.push(it);
+      if (starts.length + includes.length > 120) break;
+    }
+    const rank: Record<string, number> = { region: 0, settlement: 1, aoi: 2, port: 3 };
+    const sorted = (a: SearchItem, b: SearchItem): number => (rank[a.kind] - rank[b.kind]) || a.name.localeCompare(b.name);
+    currentHits = [...starts.sort(sorted), ...includes.sort(sorted)].slice(0, 24);
+    renderResults();
+  });
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' && currentHits.length) {
+      e.preventDefault();
+      activeIndex = (activeIndex + 1) % currentHits.length;
+      renderResults();
+    } else if (e.key === 'ArrowUp' && currentHits.length) {
+      e.preventDefault();
+      activeIndex = (activeIndex - 1 + currentHits.length) % currentHits.length;
+      renderResults();
+    } else if (e.key === 'Enter') {
+      const pick = currentHits[activeIndex >= 0 ? activeIndex : 0];
+      if (pick) { e.preventDefault(); choose(pick); }
+    } else if (e.key === 'Escape') {
+      closeResults();
+      searchInput.blur();
+    }
+  });
+  resultsEl.addEventListener('mousedown', (e) => {
+    e.preventDefault(); // keep focus so blur doesn't close before click
+    const hit = (e.target as HTMLElement).closest('.search-hit') as HTMLElement | null;
+    if (hit) {
+      const item = currentHits[Number(hit.dataset.idx)];
+      if (item) choose(item);
+    }
+  });
+  searchInput.addEventListener('blur', () => setTimeout(closeResults, 120));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '/' && document.activeElement !== searchInput) {
+      e.preventDefault();
+      searchInput.focus();
+      searchInput.select();
+    }
+  });
+
+  renderInspector(null);
+}
+
+function syncModeButtons(mode: ViewMode): void {
+  $$('#mode-options button').forEach((b) => b.classList.toggle('active', (b as HTMLButtonElement).dataset.mode === mode));
+}
+
+function emptyInspectorHtml(bundle: Bundle): string {
+  const m = bundle.manifest;
+  return `<div class="insp-empty">
+    <strong>Explore the map.</strong><br>
+    Click any hex to inspect its region, terrain, climate, roads, rivers, trade routes, town slots and areas of interest.
+    Hover for a quick readout, drag to orbit, right-drag to pan, wheel to zoom. Search above (or press <code>/</code>) to fly to a place.
+  </div>
+  <div class="section-label">This bundle</div>
+  <dl class="kv">
+    <dt>Hex grid</dt><dd>${m.grid.width} × ${m.grid.height} = ${m.counts.hexes.toLocaleString()} hexes</dd>
+    <dt>Regions</dt><dd>${m.counts.landRegions} land · ${m.counts.seaRegions} sea</dd>
+    <dt>Settlements</dt><dd>${m.counts.settlements} settlements · ${m.counts.ports} ports</dd>
+    <dt>AOIs</dt><dd>${m.counts.areasOfInterest} painted areas</dd>
+    <dt>Template</dt><dd>${esc(m.source.hexFile)} (minor ${esc(m.source.hexMinorVersion)})</dd>
+  </dl>`;
+}
+
+function hexSectionHtml(bundle: Bundle, idx: number, label: (field: 'ground' | 'climate' | 'attrition', value: number) => string): string {
+  const W = bundle.width;
+  const col = idx % W;
+  const row = (idx / W) | 0;
+  const g = bundle.ground[idx];
+  const cl = bundle.climate[idx];
+  const at = bundle.attrition[idx];
+  const f = bundle.flags[idx];
+  const slot = bundle.slot[idx];
+  const restr = bundle.restriction[idx];
+  const road = popcount6(bundle.road[idx]);
+  const river = popcount6(bundle.river[idx]);
+  const trade = popcount6(bundle.trade[idx]);
+
+  const flagChips: string[] = [];
+  if (f & FLAG_IMPASSABLE) flagChips.push('<span class="tag tag-warn">Impassable</span>');
+  if (f & FLAG_SEA) flagChips.push('<span class="tag tag-info">Sea hex</span>');
+  if (f & FLAG_BEACH) flagChips.push('<span class="tag tag-gold">Beach</span>');
+  if (f & FLAG_CLIFF) flagChips.push('<span class="tag tag-warn">Cliff</span>');
+  if (f & FLAG_BRIDGE) flagChips.push('<span class="tag tag-gold">Bridge</span>');
+  if (f & FLAG_SPRAWL) flagChips.push('<span class="tag tag-muted">Town sprawl</span>');
+
+  const gEntry = bundle.manifest.layers.find((l) => l.kind === 'hex-categorical' && l.field === 'ground');
+  const gColor = gEntry && gEntry.kind === 'hex-categorical' ? gEntry.palette.find((p) => p.value === g)?.color : undefined;
+
+  const slotName = slot === 0 ? 'main settlement' : slot === 1 ? 'port' : slot > 1 ? `minor slot` : '';
+  const aoiIdx = bundle.aoi[idx];
+  const aoi = aoiIdx !== NONE_U16 ? bundle.aois.find((a) => a.index === aoiIdx) : undefined;
+
+  const edges = [
+    road ? `Roads (${road})` : null,
+    river ? `Rivers (${river})` : null,
+    trade ? `Trade route (${trade})` : null,
+  ].filter(Boolean).join(' · ') || '—';
+
+  return `<div class="section-label">Hex ${col}, ${row}</div>
+    <dl class="kv">
+      <dt>Ground type</dt><dd>${gColor ? `<span class="dot-colour" style="display:inline-block;vertical-align:-1px;margin-right:5px;background:${esc(gColor)}"></span>` : ''}${esc(label('ground', g))}</dd>
+      <dt>Climate</dt><dd>${esc(label('climate', cl))}</dd>
+      ${at !== 0xff ? `<dt>Attrition</dt><dd>${esc(label('attrition', at))}</dd>` : ''}
+      <dt>Networks</dt><dd>${esc(edges)}</dd>
+      <dt>Town slot</dt><dd>${slot >= 0 ? `#${slot}${slotName ? ` (${slotName})` : ''}` : '—'}</dd>
+      <dt>Restriction</dt><dd>${restr > 0 ? String(restr) : '—'}</dd>
+    </dl>
+    ${flagChips.length ? `<div class="chips">${flagChips.join('')}</div>` : ''}
+    ${aoi ? `<div class="aoi-card"><b>${esc(aoi.name)}</b>${esc(aoi.description)}<div class="muted" style="margin-top:4px;font-size:11px">${aoi.hexCount} hexes in this area of interest</div></div>` : ''}`;
+}
+
+function buildSearchIndex(bundle: Bundle): SearchItem[] {
+  const items: SearchItem[] = [];
+  for (const r of bundle.regions) {
+    if (!r.playable) continue;
+    items.push({
+      kind: 'region', name: r.name,
+      sub: `${r.provinceName ? `${r.provinceName} province` : r.isSea ? 'Sea region' : 'Region'}${r.isSea ? ' · sea' : ''}`,
+      col: r.centroid.col, row: r.centroid.row, regionId: r.id, color: r.colour,
+    });
+  }
+  for (const s of bundle.settlements) {
+    const reg = s.regionId >= 0 ? bundle.regions[s.regionId] : undefined;
+    items.push({
+      kind: s.type, name: s.name,
+      sub: `${reg?.provinceName ? `${reg.provinceName} · ` : ''}${reg?.name ?? 'Settlement'}`,
+      col: s.col, row: s.row, regionId: s.regionId,
+      color: s.type === 'port' ? '#59b7ff' : '#f2c14e', labelKey: `s:${s.id}`,
+    });
+  }
+  for (const a of bundle.aois) {
+    if (!a.centroid) continue;
+    const idx = Math.min(bundle.count - 1, a.centroid.row * bundle.width + a.centroid.col);
+    const rid = bundle.region[idx];
+    items.push({
+      kind: 'aoi', name: a.name, sub: `Area of interest · ${a.hexCount} hexes`,
+      col: a.centroid.col, row: a.centroid.row,
+      regionId: rid === NONE_U16 ? -1 : rid, color: '#3ddc97', labelKey: `a:${a.key}`,
+    });
+  }
+  return items;
+}
+
+boot().catch((e) => {
+  console.error(e);
+  showError((e as Error)?.message ?? String(e));
+});

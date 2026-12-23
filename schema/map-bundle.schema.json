@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/teefan/tk-map/schema/map-bundle.schema.json",
+  "title": "TK Map MapBundle manifest (schema v1)",
+  "type": "object",
+  "required": ["schemaVersion", "mapId", "title", "game", "builtAt", "source", "grid", "counts", "files", "layers", "render"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "mapId": { "type": "string" },
+    "title": { "type": "string" },
+    "game": { "type": "string" },
+    "builtAt": { "type": "string", "format": "date-time" },
+    "source": {
+      "type": "object",
+      "required": ["hexFile", "hexMinorVersion", "template", "rpfmDb"],
+      "properties": {
+        "hexFile": { "type": "string" },
+        "hexMinorVersion": { "type": "string" },
+        "template": { "type": "string" },
+        "rpfmDb": { "type": "boolean" }
+      }
+    },
+    "grid": {
+      "type": "object",
+      "required": ["width", "height", "layout", "rowZero", "size", "colSpacing", "rowSpacing", "oddColOffset"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "layout": { "const": "flat-top-odd-q" },
+        "rowZero": { "const": "bottom" },
+        "size": { "type": "number", "exclusiveMinimum": 0 },
+        "colSpacing": { "type": "number", "exclusiveMinimum": 0 },
+        "rowSpacing": { "type": "number", "exclusiveMinimum": 0 },
+        "oddColOffset": { "type": "number", "minimum": 0 }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "required": ["hexes", "regions", "landRegions", "seaRegions", "areasOfInterest", "settlements", "ports"],
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "files": {
+      "type": "object",
+      "required": ["hexes", "regions", "settlements", "aois"],
+      "properties": {
+        "hexes": { "type": "string" },
+        "regions": { "type": "string" },
+        "settlements": { "type": "string" },
+        "aois": { "type": "string" }
+      }
+    },
+    "baseStyles": { "type": "array", "items": { "type": "string" } },
+    "layers": {
+      "type": "array",
+      "items": { "oneOf": [ { "$ref": "#/$defs/categoricalLayer" }, { "$ref": "#/$defs/edgeLayer" }, { "$ref": "#/$defs/pointsLayer" } ] }
+    },
+    "render": {
+      "type": "object",
+      "required": ["relief", "gap"],
+      "properties": {
+        "relief": {
+          "type": "object",
+          "required": ["minHeight", "maxHeight"],
+          "properties": { "minHeight": { "type": "number" }, "maxHeight": { "type": "number" } }
+        },
+        "gap": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+      }
+    },
+    "raster": {
+      "type": "object",
+      "properties": { "overlay": { "type": "string" }, "minimap": { "type": "string" } }
+    }
+  },
+  "$defs": {
+    "paletteEntry": {
+      "type": "object",
+      "required": ["value", "key", "label", "color"],
+      "properties": {
+        "value": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "key": { "type": "string" },
+        "label": { "type": "string" },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "group": { "enum": ["land", "sea"] }
+      }
+    },
+    "categoricalLayer": {
+      "type": "object",
+      "required": ["id", "name", "kind", "field", "defaultVisible", "palette"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "kind": { "const": "hex-categorical" },
+        "field": { "enum": ["ground", "climate", "attrition"] },
+        "group": { "const": "base" },
+        "defaultVisible": { "type": "boolean" },
+        "description": { "type": "string" },
+        "palette": { "type": "array", "items": { "$ref": "#/$defs/paletteEntry" } }
+      }
+    },
+    "edgeLayer": {
+      "type": "object",
+      "required": ["id", "name", "kind", "edge", "color", "width", "defaultVisible"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "kind": { "const": "hex-edge" },
+        "edge": { "enum": ["road", "river", "trade", "border"] },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "width": { "type": "number", "exclusiveMinimum": 0 },
+        "defaultVisible": { "type": "boolean" },
+        "description": { "type": "string" }
+      }
+    },
+    "pointsLayer": {
+      "type": "object",
+      "required": ["id", "name", "kind", "source", "types", "defaultVisible"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "kind": { "const": "points" },
+        "source": { "enum": ["settlements", "aois"] },
+        "types": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "label", "color"],
+            "properties": {
+              "key": { "type": "string" },
+              "label": { "type": "string" },
+              "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+            }
+          }
+        },
+        "defaultVisible": { "type": "boolean" },
+        "description": { "type": "string" }
+      }
+    }
+  }
+}

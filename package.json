@@ -1,0 +1,20 @@
+{
+  "name": "tk-map",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Data-driven 3D map viewer for Total War: THREE KINGDOMS — map bundle builder + three.js renderer",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @tk-map/view",
+    "build": "npm run build -w @tk-map/view",
+    "preview": "npm run preview -w @tk-map/view",
+    "bundle:3k": "node packages/map-builder/src/index.ts",
+    "typecheck": "npm run typecheck -w @tk-map/builder && npm run typecheck -w @tk-map/view"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

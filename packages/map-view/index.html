@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TK Map — Three Kingdoms Atlas</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230c131c'/%3E%3Ctext x='32' y='45' font-size='36' text-anchor='middle' fill='%23f2c14e' font-family='serif'%3E%E5%9D%A4%3C/text%3E%3C/svg%3E" />
+</head>
+<body>
+  <div id="app">
+    <aside class="panel left">
+      <header class="brand">
+        <div class="brand-mark">坤</div>
+        <div>
+          <div class="brand-name">TK Map</div>
+          <div class="brand-sub">Three Kingdoms Atlas</div>
+        </div>
+      </header>
+      <div class="panel-scroll">
+        <section class="group">
+          <div class="group-title">Base style</div>
+          <div id="base-options" class="option-list"></div>
+        </section>
+        <section class="group">
+          <div class="group-title">Overlays</div>
+          <div id="layer-options" class="option-list"></div>
+        </section>
+        <section class="group">
+          <div class="group-title">Base map</div>
+          <div id="mode-options" class="segmented"></div>
+        </section>
+        <section class="group legend-group">
+          <div class="group-title">Legend</div>
+          <div id="legend" class="legend"></div>
+        </section>
+      </div>
+      <footer class="panel-foot"><span id="left-stats">…</span></footer>
+    </aside>
+
+    <main id="stage">
+      <canvas id="canvas"></canvas>
+      <div id="labels" class="labels"></div>
+      <div id="tooltip" class="tooltip" hidden></div>
+
+      <div class="stage-top">
+        <div class="title-chip">
+          <span id="map-title">Loading…</span>
+          <span class="sep">·</span>
+          <span id="map-sub"></span>
+        </div>
+        <div class="stage-actions">
+          <button id="btn-top" class="btn btn-sm" type="button">Top view</button>
+          <button id="btn-reset" class="btn btn-sm" type="button">Reset view</button>
+        </div>
+      </div>
+
+      <div class="stage-hint">Drag to orbit · Right-drag to pan · Wheel to zoom · Click to inspect</div>
+
+      <div class="minimap-card">
+        <canvas id="minimap" width="440" height="348"></canvas>
+        <div class="minimap-cap">Overview</div>
+      </div>
+
+      <div id="loading" class="loading">
+        <span class="spinner"></span>
+        <span id="loading-text">Loading map bundle…</span>
+      </div>
+    </main>
+
+    <aside class="panel right">
+      <div class="search-wrap">
+        <input id="search" type="search" placeholder="Search regions, settlements, AOIs…   ( / )" autocomplete="off" spellcheck="false" />
+        <div id="search-results" class="search-results" hidden></div>
+      </div>
+      <div class="panel-scroll">
+        <section id="inspector" class="inspector"></section>
+      </div>
+      <footer class="panel-foot" id="bundle-info"></footer>
+    </aside>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

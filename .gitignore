@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.local
+.DS_Store
+
+# Built map bundles contain game-derived assets — never commit them.
+packages/map-view/public/maps/
+bundles/
