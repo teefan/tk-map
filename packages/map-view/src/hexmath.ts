@@ -68,6 +68,24 @@ export function worldToHexIndex(x: number, z: number, g: GridSpec, f: GridFrame)
   return best;
 }
 
+// ------------------------------------------------------------------ continuous rectangular grid mapping
+// `u` runs 0..width (west→east, cell col spans [col, col+1) with centre col+0.5) and `v` runs 0..height
+// (south→north, cell row spans [row, row+1) with centre row+0.5). Terrain meshes and the illustrated
+// overlay rasters live in this space; pixel/cell centres match `rectWorldX(col)` / `rectWorldZ(row)`.
+
+export function gridToWorldX(u: number, g: GridSpec): number {
+  return (u - g.width / 2) * g.colSpacing;
+}
+export function gridToWorldZ(v: number, g: GridSpec): number {
+  return (g.height / 2 - v) * g.rowSpacing;
+}
+export function worldToGridX(x: number, g: GridSpec): number {
+  return x / g.colSpacing + g.width / 2;
+}
+export function worldToGridZ(z: number, g: GridSpec): number {
+  return g.height / 2 - z / g.rowSpacing;
+}
+
 // ------------------------------------------------------------------ rectangular "paper map" mapping
 // The game's lookup/minimap images map the hex grid as a simple rectangular grid, flipped vertically
 // (row 0 at the bottom) — see CAIME LookupImageExporter (FlipRawDataVert + nearest neighbour).

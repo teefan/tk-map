@@ -3,14 +3,18 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Bundle, CategoricalLayer, LayerDef, PointsLayer, RegionInfo, ViewMode } from './types';
 import { NONE_U16 } from './types';
 import {
-  hexWorldX, hexWorldZ, makeFrame, rectSize, rectToHexIndex, rectWorldX, rectWorldZ, worldToHexIndex,
-  type GridFrame,
+  hexWorldX, hexWorldZ, makeFrame, rectSize, rectToHexIndex, rectWorldX, rectWorldZ,
+  worldToGridX, worldToGridZ, worldToHexIndex, type GridFrame,
 } from './hexmath';
 import { HexBoard } from './hexboard';
-import { buildEdgeLayer } from './edges';
-import { buildPoints } from './points';
+import { buildEdgeGeometry, buildEdgeLayer } from './edges';
+import { buildPoints, placePointGroup, type PointGroup } from './points';
+import { loadTerrain, setTerrainColors, type TerrainLayer } from './terrain';
+import { cellDisplayY, cellHeightWorld, gridDisplayY, hasElevation } from './elevation';
 import { LabelLayer, type LabelPoint } from './labels';
 import { Minimap, type MiniCorner } from './minimap';
+
+const EDGE_DRAPE_LIFT = 0.055;
 
 export interface HoverInfo {
   hexIndex: number;
@@ -20,6 +24,8 @@ export interface HoverInfo {
   climateLabel: string;
   col: number;
   row: number;
+  /** Terrain elevation at this hex in world height units (when the bundle has an elevation raster). */
+  elevation?: number;
   clientX: number;
   clientY: number;
 }
@@ -33,6 +39,8 @@ export interface ViewerCallbacks {
   onHover: (info: HoverInfo | null) => void;
   onSelect: (sel: Selection | null) => void;
   onModeChange?: (mode: ViewMode) => void;
+  /** Busy overlay while lazily loading heavy data (e.g. 3D terrain); text=null hides it. */
+  onBusy?: (text: string | null) => void;
 }
 
 export interface ViewerInit {
@@ -65,13 +73,18 @@ export class MapViewer {
 
   private readonly board: HexBoard;
   private readonly edgeMeshes = new Map<string, THREE.Mesh>();
-  private readonly pointGroups = new Map<string, THREE.Object3D>();
+  private readonly pointGroups = new Map<string, PointGroup>();
   private readonly layerDefs = new Map<string, LayerDef>();
   private readonly layerVisible = new Map<string, boolean>();
   private baseLayer: CategoricalLayer;
   private readonly labelMaps: Record<'ground' | 'climate' | 'attrition', Map<number, string>>;
 
   private paperMesh: THREE.Mesh | null = null;
+  private terrain: TerrainLayer | null = null;
+  private terrainPromise: Promise<void> | null = null;
+  private readonly hasTerrain: boolean;
+  private readonly hasElevation: boolean;
+  private readonly gapColour: THREE.Color;
   private mode: ViewMode = 'hex';
   private selectedRegion = -1;
   private selectedHex = -1;
@@ -104,6 +117,9 @@ export class MapViewer {
     this.grid = init.bundle.manifest.grid;
     this.frame = makeFrame(this.grid);
     const m = init.bundle.manifest;
+    this.hasTerrain = Boolean(m.terrain);
+    this.hasElevation = hasElevation(init.bundle);
+    this.gapColour = new THREE.Color(m.terrain?.render.gapColour ?? '#143a57');
 
     // ----- renderer / scene / camera
     this.renderer = new THREE.WebGLRenderer({ canvas: init.canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
@@ -150,7 +166,7 @@ export class MapViewer {
     const pts = buildPoints(init.bundle, this.frame, pointLayers);
     for (const [id, g] of pts.groups) {
       this.pointGroups.set(id, g);
-      this.scene.add(g);
+      this.scene.add(g.mesh);
     }
     this.settlementPoints = pts.settlementPoints;
     this.aoiPoints = pts.aoiPoints;
@@ -282,36 +298,119 @@ export class MapViewer {
     this.baseLayer = def;
     this.board.updateColors(def.field, def.palette, this.selectedRegion);
     this.minimap.setBase(def.field, def.palette);
+    if (this.terrain) setTerrainColors(this.terrain, this.bundle, def.field, def.palette, this.selectedRegion);
     this.needsOverlay = true;
+  }
+
+  private updateTerrainColors(): void {
+    if (this.terrain) setTerrainColors(this.terrain, this.bundle, this.baseLayer.field, this.baseLayer.palette, this.selectedRegion);
   }
 
   setLayerVisible(id: string, visible: boolean): void {
     const def = this.layerDefs.get(id);
     if (!def) return;
     this.layerVisible.set(id, visible);
+    const on3d = this.mode === 'hex' || this.mode === 'terrain';
     const edge = this.edgeMeshes.get(id);
-    if (edge) edge.visible = visible && this.mode === 'hex';
+    if (edge) edge.visible = visible && on3d;
     const pins = this.pointGroups.get(id);
-    if (pins) pins.visible = visible && this.mode === 'hex';
+    if (pins) pins.mesh.visible = visible && on3d;
     if (def.kind === 'points') this.labels.setGroupVisible(def.source, visible);
     this.needsOverlay = true;
   }
 
   setMode(mode: ViewMode): void {
-    if (mode !== 'hex' && !this.paperMesh) return;
-    if (this.mode === mode) return;
+    if (mode === this.mode) return;
+    if (mode === 'paper' && !this.paperMesh) return;
+    if (mode === 'terrain') {
+      if (!this.hasTerrain) return;
+      if (this.terrain) { this.switchMode('terrain'); return; }
+      if (this.terrainPromise) return;
+      this.terrainPromise = (async () => {
+        try {
+          this.opts.callbacks.onBusy?.('Loading 3D terrain…');
+          await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+          const layer = await loadTerrain(this.bundle);
+          setTerrainColors(layer, this.bundle, this.baseLayer.field, this.baseLayer.palette, this.selectedRegion);
+          layer.group.visible = false;
+          this.scene.add(layer.group);
+          this.terrain = layer;
+          this.buildTerrainEdges();
+          this.terrainPromise = null;
+          this.switchMode('terrain');
+        } catch (e) {
+          console.error(e);
+          this.terrainPromise = null;
+          const msg = (e as Error).message ?? String(e);
+          this.opts.callbacks.onBusy?.(`Could not load 3D terrain: ${msg}`);
+        }
+      })();
+      return;
+    }
+    this.switchMode(mode);
+  }
+
+  private switchMode(mode: ViewMode): void {
     this.mode = mode;
     this.applyModeVisibility();
     this.opts.callbacks.onModeChange?.(mode);
+    this.opts.callbacks.onBusy?.(null);
     this.needsOverlay = true;
+  }
+
+  /** Builds the wider, subdivided ribbon geometries draped onto the 3D terrain (lazy, on first terrain load). */
+  private buildTerrainEdges(): void {
+    for (const [id, mesh] of this.edgeMeshes) {
+      if (mesh.userData.terrainGeometry) continue;
+      const def = this.layerDefs.get(id);
+      if (!def || def.kind !== 'hex-edge') continue;
+      const geo = buildEdgeGeometry(this.bundle, this.frame, def, {
+        width: def.widthTerrain ?? def.width * 3,
+        hexHeights: false,
+        segs: 2,
+      });
+      if (geo) mesh.userData.terrainGeometry = geo;
+    }
   }
 
   private applyModeVisibility(): void {
     const hex = this.mode === 'hex';
+    const terrain = this.mode === 'terrain';
+    const on3d = hex || terrain;
     this.board.mesh.visible = hex;
-    for (const [id, mesh] of this.edgeMeshes) mesh.visible = hex && (this.layerVisible.get(id) ?? true);
-    for (const [id, g] of this.pointGroups) g.visible = hex && (this.layerVisible.get(id) ?? true);
-    if (this.paperMesh) this.paperMesh.visible = !hex;
+    for (const [id, mesh] of this.edgeMeshes) {
+      mesh.visible = on3d && (this.layerVisible.get(id) ?? true);
+      if (terrain && mesh.userData.terrainGeometry) mesh.geometry = mesh.userData.terrainGeometry;
+      else if (mesh.userData.flatGeometry) mesh.geometry = mesh.userData.flatGeometry;
+    }
+    for (const [id, g] of this.pointGroups) g.mesh.visible = on3d && (this.layerVisible.get(id) ?? true);
+    if (this.terrain) this.terrain.group.visible = terrain;
+    if (this.paperMesh) this.paperMesh.visible = this.mode === 'paper';
+    if (terrain) this.renderer.setClearColor(this.gapColour, 1);
+    else this.renderer.setClearColor(0x000000, 0);
+    if (terrain) {
+      this.drapeEdges();
+      for (const g of this.pointGroups.values()) placePointGroup(g, this.bundle, this.frame, 'terrain');
+    } else if (hex) {
+      for (const g of this.pointGroups.values()) placePointGroup(g, this.bundle, this.frame, 'hex');
+    }
+  }
+
+  /** Drapes edge/network ribbons onto the terrain heightfield. */
+  private drapeEdges(): void {
+    if (!this.hasElevation) return;
+    for (const mesh of this.edgeMeshes.values()) {
+      const geo = mesh.userData.terrainGeometry as THREE.BufferGeometry | undefined;
+      const attr = geo?.getAttribute('position') as THREE.BufferAttribute | undefined;
+      if (!attr) continue;
+      const arr = attr.array as Float32Array;
+      for (let i = 0; i < arr.length; i += 3) {
+        const u = worldToGridX(arr[i], this.grid);
+        const v = worldToGridZ(arr[i + 2], this.grid);
+        arr[i + 1] = gridDisplayY(this.bundle, u, v) + EDGE_DRAPE_LIFT;
+      }
+      attr.needsUpdate = true;
+    }
   }
 
   selectHex(hexIndex: number, labelKey: string | null = null): void {
@@ -320,6 +419,7 @@ export class MapViewer {
     this.selectedHex = hexIndex;
     this.selectedRegion = rid === NONE_U16 ? -1 : rid;
     this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, this.selectedRegion);
+    this.updateTerrainColors();
     this.labels.setSelected(labelKey);
     this.needsOverlay = true;
     this.opts.callbacks.onSelect({ regionId: this.selectedRegion, hexIndex });
@@ -331,6 +431,7 @@ export class MapViewer {
       this.selectedHex = -1;
       this.labels.setSelected(null);
       this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, -1);
+      this.updateTerrainColors();
       this.needsOverlay = true;
       this.opts.callbacks.onSelect(null);
       return;
@@ -339,6 +440,7 @@ export class MapViewer {
     this.selectedHex = -1;
     this.labels.setSelected(labelKey);
     this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, regionId);
+    this.updateTerrainColors();
     this.needsOverlay = true;
     this.opts.callbacks.onSelect({ regionId, hexIndex: -1 });
   }
@@ -351,15 +453,19 @@ export class MapViewer {
   }
 
   flyToCell(col: number, row: number, dist?: number): void {
-    let x: number, z: number;
+    let x: number, z: number, ty = 0;
     if (this.mode === 'paper') {
       x = rectWorldX(col, this.grid);
       z = rectWorldZ(row, this.grid);
+    } else if (this.mode === 'terrain') {
+      x = rectWorldX(col, this.grid);
+      z = rectWorldZ(row, this.grid);
+      if (this.hasElevation) ty = cellDisplayY(this.bundle, col, row);
     } else {
       x = hexWorldX(col, this.grid, this.frame);
       z = hexWorldZ(col, row, this.grid, this.frame);
     }
-    const target = new THREE.Vector3(x, 0, z);
+    const target = new THREE.Vector3(x, ty, z);
     const cur = this.controls.getDistance();
     const d = dist ?? Math.min(560, Math.max(200, cur));
     const dir = this.camera.position.clone().sub(this.controls.target);
@@ -429,6 +535,7 @@ export class MapViewer {
       this.selectedRegion = rid;
       this.selectedHex = idx;
       this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, rid);
+      this.updateTerrainColors();
       this.labels.setSelected(p.key);
       this.needsOverlay = true;
       this.opts.callbacks.onSelect({ regionId: rid, hexIndex: idx });
@@ -440,6 +547,13 @@ export class MapViewer {
   private pointWorld(p: LabelPoint): { x: number; y: number; z: number } {
     if (this.mode === 'paper') {
       return { x: rectWorldX(p.col, this.grid), y: 0.05, z: rectWorldZ(p.row, this.grid) };
+    }
+    if (this.mode === 'terrain') {
+      return {
+        x: rectWorldX(p.col, this.grid),
+        y: cellDisplayY(this.bundle, p.col, p.row) + 0.86,
+        z: rectWorldZ(p.row, this.grid),
+      };
     }
     const idx = Math.max(0, Math.min(this.bundle.count - 1, p.row * this.bundle.width + p.col));
     return {
@@ -461,7 +575,8 @@ export class MapViewer {
       corners.push(p ? { x: p.x, z: p.z } : null);
     }
     const centroid = this.selectedRegion >= 0 ? this.bundle.regions[this.selectedRegion]?.centroid ?? null : null;
-    this.minimap.draw(this.mode, { x: this.controls.target.x, z: this.controls.target.z }, corners, centroid);
+    const miniMode = this.mode === 'hex' ? 'hex' : 'paper'; // terrain shares the rectangular overlay mapping
+    this.minimap.draw(miniMode, { x: this.controls.target.x, z: this.controls.target.z }, corners, centroid);
   }
 
   private rayGroundNdc(nx: number, ny: number, y: number): THREE.Vector3 | null {
@@ -483,6 +598,22 @@ export class MapViewer {
   }
 
   private groundHexAt(clientX: number, clientY: number): number {
+    if (this.mode === 'terrain' && this.hasElevation) {
+      // Iteratively intersect the view ray with the heightfield (start at sea level).
+      let idx = -1;
+      let planeY = 0.3;
+      for (let pass = 0; pass < 6; pass++) {
+        const p = this.rayGroundClient(clientX, clientY, planeY);
+        if (!p) return -1;
+        const ni = rectToHexIndex(p.x, p.z, this.grid);
+        if (ni < 0) return -1;
+        if (ni === idx) break;
+        idx = ni;
+        const col = ni % this.bundle.width, row = (ni / this.bundle.width) | 0;
+        planeY = cellDisplayY(this.bundle, col, row) + 0.04;
+      }
+      return idx;
+    }
     const p0 = this.rayGroundClient(clientX, clientY, 0.2);
     if (!p0) return -1;
     let idx = this.mode === 'paper'
@@ -517,13 +648,14 @@ export class MapViewer {
     const rid = this.bundle.region[idx];
     const gVal = this.bundle.ground[idx];
     const cVal = this.bundle.climate[idx];
+    const elevation = this.hasElevation ? cellHeightWorld(this.bundle, col, row) : undefined;
     this.opts.callbacks.onHover({
       hexIndex: idx,
       regionId: rid === NONE_U16 ? -1 : rid,
       region: rid === NONE_U16 ? undefined : this.bundle.regions[rid],
       groundLabel: gVal === 0xff ? '—' : this.labelMaps.ground.get(gVal) ?? '—',
       climateLabel: cVal === 0xff ? '—' : this.labelMaps.climate.get(cVal) ?? '—',
-      col, row,
+      col, row, elevation,
       clientX: this.pointer.x, clientY: this.pointer.y,
     });
   }

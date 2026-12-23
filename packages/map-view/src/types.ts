@@ -24,6 +24,8 @@ export interface EdgeLayer {
   edge: 'road' | 'river' | 'trade' | 'border';
   color: string;
   width: number;
+  /** Ribbon width used when draped on the 3D terrain (defaults to width × 3). */
+  widthTerrain?: number;
   defaultVisible: boolean;
   description?: string;
 }
@@ -45,6 +47,32 @@ export interface PointsLayer {
 }
 
 export type LayerDef = CategoricalLayer | EdgeLayer | PointsLayer;
+
+export interface TerrainManifest {
+  data: string;
+  heights: string;
+  counts: {
+    meshes: number;
+    landMeshes: number;
+    seaMeshes: number;
+    waterMeshes: number;
+    vertices: number;
+    triangles: number;
+  };
+  grid: {
+    /** Terrain extent in hex-cell units (width ≈ hex cols, height ≈ hex rows). */
+    width: number;
+    height: number;
+    seaLevel: number;
+    heightMin: number;
+    heightMax: number;
+  };
+  render: {
+    heightScale: number;
+    /** Canvas clear colour while the terrain is shown (visible through river cut-outs). */
+    gapColour?: string;
+  };
+}
 
 export interface MapManifest {
   schemaVersion: number;
@@ -71,12 +99,16 @@ export interface MapManifest {
     areasOfInterest: number;
     settlements: number;
     ports: number;
+    terrainVertices?: number;
+    terrainTriangles?: number;
   };
   files: { hexes: string; regions: string; settlements: string; aois: string };
   baseStyles: string[];
   layers: LayerDef[];
   render: { relief: { minHeight: number; maxHeight: number }; gap: number };
   raster?: { overlay?: string; minimap?: string };
+  /** Optional 3D terrain meshes (kind "terrain-mesh" data, see docs/bundle-format.md). */
+  terrain?: TerrainManifest;
 }
 
 export interface RegionInfo {
@@ -138,9 +170,11 @@ export interface Bundle {
   aois: AoiInfo[];
   /** Precomputed top-surface height (viewer world y, bottom=0) per hex. */
   topY: Float32Array;
+  /** Optional per-hex elevation raster (u16, quantized sea-level-relative world height). */
+  elevation: Uint16Array | null;
 }
 
-export type ViewMode = 'hex' | 'paper';
+export type ViewMode = 'hex' | 'paper' | 'terrain';
 
 export const FLAG_SEA = 1 << 0;
 export const FLAG_BEACH = 1 << 1;

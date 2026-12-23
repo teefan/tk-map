@@ -5,6 +5,7 @@ import { parseMapHex, FLAG_CLIFF, FLAG_IMPASSABLE, NONE_U16, type ParsedMapHex }
 import { encodeHexesBin } from './hexes-bin.ts';
 import { attritionPalette, climatePalette, fallbackRegionColor, groundPalette, type PaletteEntry } from './palette.ts';
 import { RpfmClient } from './rpfm.ts';
+import { buildTerrain, type TerrainManifestBlock } from './terrain.ts';
 
 // ------------------------------------------------------------------ CLI args
 
@@ -17,10 +18,12 @@ interface Args {
   minimap?: string;
   title?: string;
   mapId?: string;
+  terrain: string[];
+  terrainHeightScale: number;
 }
 
 function parseArgs(argv: string[]): Args {
-  const args: Partial<Args> = { rpfm: 'ws://127.0.0.1:45127/ws', noRpfm: false };
+  const args: Partial<Args> = { rpfm: 'ws://127.0.0.1:45127/ws', noRpfm: false, terrain: [], terrainHeightScale: 0.7 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -37,6 +40,13 @@ function parseArgs(argv: string[]): Args {
       case '--minimap': args.minimap = next(); break;
       case '--title': args.title = next(); break;
       case '--map-id': args.mapId = next(); break;
+      case '--terrain': (args.terrain ??= []).push(next()); break;
+      case '--terrain-height-scale': {
+        const v = Number(next());
+        if (!Number.isFinite(v) || v <= 0) throw new Error('--terrain-height-scale needs a positive number');
+        args.terrainHeightScale = v;
+        break;
+      }
       case '--help': case '-h':
         console.log(`Usage: node src/index.ts --hex <map.hex> --out <bundleDir> [options]
   --rpfm <ws-url>     RPFM server (default ws://127.0.0.1:45127/ws)
@@ -44,7 +54,10 @@ function parseArgs(argv: string[]): Args {
   --overlay <webp>    illustrated map raster copied to raster/overlay.webp
   --minimap <webp>    minimap raster copied to raster/minimap.webp
   --title <title>     bundle title
-  --map-id <id>       override map id (defaults to the name inside map.hex)`);
+  --map-id <id>       override map id (defaults to the name inside map.hex)
+  --terrain <dir>     add a folder of terrain .rigid_model_v2 meshes (repeatable):
+                      global_meshes/ (land_mesh_*, sea_mesh_*) and models/ (river_*)
+  --terrain-height-scale <n>  viewer Y units per world height unit for 3D terrain (default 0.7)`);
         process.exit(0);
       default:
         throw new Error(`Unknown argument: ${a}`);
@@ -371,6 +384,25 @@ async function main() {
     palette: attritionPalette(hex.attritions),
   };
 
+  // 3D terrain (optional)
+  let terrainBlock: TerrainManifestBlock | undefined;
+  if (args.terrain.length) {
+    console.log('Building 3D terrain meshes ...');
+    const terrain = buildTerrain({
+      dirs: args.terrain.map((d) => resolve(d)),
+      gridWidth: hex.width,
+      gridHeight: hex.height,
+      colSpacing: 1.5,
+      rowSpacing: Math.sqrt(3),
+      heightScale: args.terrainHeightScale,
+      onLog: (msg) => console.log(msg),
+    });
+    mkdirSync(join(outDir, 'terrain'), { recursive: true });
+    writeFileSync(join(outDir, 'terrain', 'meshes.bin'), terrain.meshesBin);
+    writeFileSync(join(outDir, 'terrain', 'heights.bin'), terrain.heightsBin);
+    terrainBlock = terrain.manifest;
+  }
+
   const mapId = args.mapId ?? hex.campaignMapName;
   const manifest = {
     schemaVersion: 1,
@@ -401,6 +433,10 @@ async function main() {
       areasOfInterest: aois.length,
       settlements: settlements.filter((s) => s.type === 'settlement').length,
       ports: settlements.filter((s) => s.type === 'port').length,
+      ...(terrainBlock ? {
+        terrainVertices: terrainBlock.counts.vertices,
+        terrainTriangles: terrainBlock.counts.triangles,
+      } : {}),
     },
     files: { hexes: 'hexes.bin', regions: 'regions.json', settlements: 'settlements.json', aois: 'aois.json' },
     baseStyles: ['ground', 'climate', 'attrition'],
@@ -408,10 +444,10 @@ async function main() {
       groundLayer,
       climateLayer,
       attritionLayer,
-      { id: 'borders', name: 'Region borders', kind: 'hex-edge', edge: 'border', color: '#05090d', width: 0.06, defaultVisible: true, description: 'Edges where neighbouring hexes belong to different regions.' },
-      { id: 'roads', name: 'Roads', kind: 'hex-edge', edge: 'road', color: '#f4c552', width: 0.085, defaultVisible: true, description: 'Road network (edge masks).' },
-      { id: 'rivers', name: 'Rivers', kind: 'hex-edge', edge: 'river', color: '#4fb0ff', width: 0.105, defaultVisible: true, description: 'Flow network of rivers (edge masks).' },
-      { id: 'trade', name: 'Trade routes', kind: 'hex-edge', edge: 'trade', color: '#ff7ad9', width: 0.07, defaultVisible: false, description: 'Sea and land trade route network.' },
+      { id: 'borders', name: 'Region borders', kind: 'hex-edge', edge: 'border', color: '#05090d', width: 0.06, widthTerrain: 0.2, defaultVisible: true, description: 'Edges where neighbouring hexes belong to different regions.' },
+      { id: 'roads', name: 'Roads', kind: 'hex-edge', edge: 'road', color: '#f4c552', width: 0.085, widthTerrain: 0.28, defaultVisible: true, description: 'Road network (edge masks).' },
+      { id: 'rivers', name: 'Rivers', kind: 'hex-edge', edge: 'river', color: '#4fb0ff', width: 0.105, widthTerrain: 0.3, defaultVisible: true, description: 'Flow network of rivers (edge masks).' },
+      { id: 'trade', name: 'Trade routes', kind: 'hex-edge', edge: 'trade', color: '#ff7ad9', width: 0.07, widthTerrain: 0.24, defaultVisible: false, description: 'Sea and land trade route network.' },
       { id: 'settlements', name: 'Settlements & ports', kind: 'points', source: 'settlements', defaultVisible: true, description: 'Town-slot clusters (main settlements and ports).',
         types: [ { key: 'settlement', label: 'Settlement', color: '#f2c14e' }, { key: 'port', label: 'Port', color: '#59b7ff' } ] },
       { id: 'aois', name: 'Areas of interest', kind: 'points', source: 'aois', defaultVisible: true, description: 'Special marked hex areas (mountains, great wall, rivers, forests...).',
@@ -419,6 +455,7 @@ async function main() {
     ],
     render: { relief: { minHeight: 0.07, maxHeight: 0.52 }, gap: 0.965 },
     raster: overlay || minimap ? { ...(overlay ? { overlay } : {}), ...(minimap ? { minimap } : {}) } : undefined,
+    ...(terrainBlock ? { terrain: terrainBlock } : {}),
   };
   writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
@@ -431,6 +468,10 @@ async function main() {
   console.log(`  aois.json         ${kb(statSync(join(outDir, 'aois.json')).size)}  (${aois.length} AOIs)`);
   if (overlay) console.log(`  raster/overlay.webp`);
   if (minimap) console.log(`  raster/minimap.webp`);
+  if (terrainBlock) {
+    console.log(`  terrain/meshes.bin  ${kb(statSync(join(outDir, 'terrain', 'meshes.bin')).size)}  (${terrainBlock.counts.meshes} meshes, ${terrainBlock.counts.vertices.toLocaleString()} verts, ${terrainBlock.counts.triangles.toLocaleString()} tris)`);
+    console.log(`  terrain/heights.bin ${kb(statSync(join(outDir, 'terrain', 'heights.bin')).size)}  (${hex.width}×${hex.height} elevation raster)`);
+  }
 }
 
 main().catch((e) => {

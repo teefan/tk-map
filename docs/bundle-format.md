@@ -1,4 +1,4 @@
-# MapBundle format — schema v1
+# MapBundle format — schema v1 (+ optional terrain)
 
 A **MapBundle** is a static folder that fully describes one campaign map for the viewer.
 The data side (`packages/map-builder`) knows Total War: THREE KINGDOMS; the render side
@@ -6,12 +6,15 @@ The data side (`packages/map-builder`) knows Total War: THREE KINGDOMS; the rend
 
 ```
 <bundle>/
-  manifest.json      map metadata, grid transform, layer definitions, palettes
+  manifest.json      map metadata, grid transform, layer definitions, palettes, terrain config
   hexes.bin          packed per-hex data (little-endian)
   regions.json       regions (id = index used by hexes.bin)
   settlements.json   main settlements + ports (town-slot clusters)
   aois.json          painted areas of interest
   raster/            optional illustrated map + minimap (webp/png)
+  terrain/           optional 3D terrain (schema v1 add-on)
+    meshes.bin       chunked terrain meshes ("TKTR" v1)
+    heights.bin      per-hex elevation raster ("TKHG" v1)
 ```
 
 All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ `[0, width)`,
@@ -23,16 +26,17 @@ All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ 
 
 | Field | Meaning |
 |---|---|
-| `schemaVersion` | `1` |
+| `schemaVersion` | `1` (additive fields: `terrain`, `widthTerrain`, `gapColour`) |
 | `mapId`, `title`, `game`, `builtAt` | identity / provenance |
 | `source` | `{ hexFile, hexMinorVersion, template, rpfmDb }` — where the bundle came from |
 | `grid` | `{ width, height, layout: "flat-top-odd-q", rowZero: "bottom", size, colSpacing, rowSpacing, oddColOffset }` |
-| `counts` | quick stats for UI |
+| `counts` | quick stats for UI (incl. optional `terrainVertices`, `terrainTriangles`) |
 | `files` | names of the sibling data files |
 | `baseStyles` | ids of the categorical layers eligible as the "base style" selector |
 | `layers` | ordered layer definitions (see below) |
 | `render` | `{ relief: { minHeight, maxHeight }, gap }` — how the renderer turns `relief` into height and shrinks hex tiles for gaps |
 | `raster` | optional `{ overlay?, minimap? }` relative paths |
+| `terrain` | optional 3D terrain block (see [Terrain](#terrain-optional)) |
 
 ### Layer kinds
 
@@ -44,7 +48,7 @@ All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ 
 
 // 2) edge / network ribbons
 { "id": "roads", "name": "Roads", "kind": "hex-edge", "edge": "road",
-  "color": "#f4c552", "width": 0.085, "defaultVisible": true, "description": "…" }
+  "color": "#f4c552", "width": 0.085, "widthTerrain": 0.28, "defaultVisible": true, "description": "…" }
 
 // 3) points (pins + HTML labels)
 { "id": "settlements", "name": "Settlements & ports", "kind": "points", "source": "settlements",
@@ -55,7 +59,9 @@ All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ 
 
 `field` is one of `ground | climate | attrition`; `edge` is one of `road | river | trade | border`;
 `source` is one of `settlements | aois`. Palette `value`s match the byte stored in `hexes.bin`;
-`0xff` means "none" (rendered neutral).
+`0xff` means "none" (rendered neutral). `widthTerrain` is the ribbon width used when the layer is
+draped onto the 3D terrain (widths are wider there because they are drawn at map scale; fallback
+`width × 3`).
 
 ---
 
@@ -118,26 +124,28 @@ x(col)       = 1.5 * size * col                        (spacing: colSpacing = 1.
 y(row, col)  = sqrt(3) * size * row  +  (col odd ? sqrt(3)/2 * size : 0)
 world x      = x - (width  - 1) * colSpacing / 2        (centred on the origin)
 world z      = -(y - ((height - 1) * rowSpacing + oddColOffset) / 2)   (north = -z)
+world y      = height above the board (up)
 ```
 
 Hex corners sit at angles `k * 60°` (`cos`, `-sin` in x/z). Edge `k` connects corners
 `(1 - k) mod 6` and `(2 - k) mod 6`.
 
-### Rectangular "paper map" mapping (rasters)
+### Rectangular "paper map" / terrain mapping
 
 The game's lookup/minimap images (and CAIME's `LookupImageExporter`) treat the hex grid as a
 simple rectangular grid, flipped vertically (nearest-neighbour upscale, row 0 at the bottom).
-The viewer's paper plane therefore maps `col → x`, `row → z` linearly:
+Terrain meshes use the **same rectangular grid space** (continuous coordinates `u`, `v` in cells):
 
 ```
-rectW = width  * colSpacing          rectH = height * rowSpacing
-x(col) = (col + 0.5 - width  / 2) * colSpacing
-z(row) = (height / 2 - row - 0.5) * rowSpacing
+u(col centre) = col + 0.5      v(row centre) = row + 0.5
+world x(u)    = (u - width  / 2) * colSpacing
+world z(v)    = (height / 2 - v) * rowSpacing
+world y(h)    = (h - seaLevel) * heightScale        (terrain only; sea level maps to y = 0)
 ```
 
-`raster/overlay` is drawn on a plane of `rectW × rectH` at the origin; picking in paper mode
-maps a world point back with `col = floor(x / colSpacing + width / 2)`,
-`row = floor(height / 2 - 0.5 - z / rowSpacing)`.
+The illustrated overlay (`raster/overlay`) is drawn on a plane of `rectW × rectH` at the origin
+using the same mapping; picking in paper/terrain modes maps a world point back with
+`u = x / colSpacing + width / 2`, `v = height / 2 - z / rowSpacing`, `col = floor(u)`, `row = floor(v)`.
 
 ---
 
@@ -170,9 +178,118 @@ maps a world point back with `col = floor(x / colSpacing + width / 2)`,
 
 ---
 
+## Terrain (optional)
+
+3D terrain is an optional, self-contained extension: a bundle without a `terrain` block is still a
+valid v1 bundle (viewer shows Hex board + Illustrated map only).
+
+### manifest.terrain
+
+```jsonc
+"terrain": {
+  "data": "terrain/meshes.bin",
+  "heights": "terrain/heights.bin",
+  "counts": { "meshes": 319, "landMeshes": 170, "seaMeshes": 125, "waterMeshes": 24,
+              "vertices": 3854736, "triangles": 6060175 },
+  "grid": { "width": 892.65, "height": 729.75, "seaLevel": -1.03, "heightMin": -4.127, "heightMax": 11.206 },
+  "render": { "heightScale": 0.7, "gapColour": "#143a57" }
+}
+```
+
+* `grid.width/height` — terrain extent in hex cells (≈ the hex grid; a few river models spill past the
+  northern edge). `grid.seaLevel` is the water-surface height, `heightMin/Max` bound the elevation
+  raster quantization.
+* `render.heightScale` — viewer Y units per world height unit (`y = (h - seaLevel) * heightScale`);
+  baked normals assume this value.
+* `render.gapColour` — water colour used as the clear colour while terrain is shown; the terrain
+  meshes leave narrow river cut-outs, so the clear colour reads through them as rivers (together with
+  the `waterMeshes` river surfaces and the hex river edge layer).
+
+### terrain/meshes.bin — "TKTR" v1
+
+Little-endian. Header (64 bytes):
+
+| Offset | Type | Field |
+|---:|---|---|
+| 0 | char[4] | magic `TKTR` |
+| 4 | u16 | version = 1 |
+| 6 | u16 | headerSize = 64 |
+| 8 | u32 | meshCount |
+| 12 | u32 | vertexCount (total) |
+| 16 | u32 | indexCount (total index entries) |
+| 20 | u32 | landCount |
+| 24 | u32 | seaCount |
+| 28 | f32 | seaLevel (world height) |
+| 32 | f32 | heightMin |
+| 36 | f32 | heightMax |
+| 40 | f32 | gridExtentWidth (max gx, hex cells) |
+| 44 | f32 | gridExtentHeight (max gz, hex cells) |
+| 48 | f32 | colPerUnit (world → gx, 1.5) |
+| 52 | f32 | rowPerUnit (world → gz, 1.5) |
+| 56 | u32 | waterCount (river surfaces) |
+| 60 | u32 | reserved |
+
+Then `meshCount` mesh entries of 64 bytes each:
+
+| Offset | Type | Field |
+|---:|---|---|
+| 0 | u8 | kind: `0` land, `1` sea surface, `2` water (river surfaces) |
+| 4 | f32 | gxMin, 8: gxMax, 12: gzMin, 16: gzMax |
+| 20 | f32 | yMin, 24: yMax (world height, for vertex dequantization) |
+| 28 | u32 | vertexCount |
+| 32 | u32 | indexCount (multiple of 3, u16 indices) |
+| 36 | u32 | vertexOffset (bytes from file start) |
+| 40 | u32 | indexOffset (bytes from file start, 4-byte aligned) |
+| 44..63 | — | reserved |
+
+Each vertex is 12 bytes (interleaved): `u16 qx, u16 qy, u16 qz, i8 nx, i8 ny, i8 nz, 3 pad bytes`.
+* Grid position: `gx = gxMin + qx/65535 * (gxMax - gxMin)` (same for `y` / `gz`); the cell of a
+  vertex is `col = clamp(floor(gx), 0, width-1)`, `row = clamp(floor(gz), 0, height-1)`.
+* Normals are signed bytes (`/127`), already in display space (grid X × colSpacing, height ×
+  heightScale, grid Z × −rowSpacing) with triangle winding fixed to match.
+* Index blocks are plain `u16` triangle lists (each mesh has < 65536 vertices).
+
+The viewer places a vertex at `x = gridToWorldX(gx)`, `y = (y - seaLevel) * heightScale`,
+`z = gridToWorldZ(gz)` and colours it from the active categorical layer by looking up its hex cell.
+Sea/river chunks use glossier materials than land.
+
+### terrain/heights.bin — "TKHG" v1
+
+Little-endian. Header (16 bytes): `char[4] "TKHG"`, `u16 version = 1`, `u16 headerSize = 16`,
+`u32 width`, `u32 height`; followed by `width * height` **u16** heights, row-major (`row 0` bottom,
+same index order as `hexes.bin`):
+
+```
+h(row, col) = heightMin + (value / 65535) * (heightMax - heightMin)      (world height)
+```
+
+The raster holds the visible terrain surface (max of land / sea / river surfaces) at each hex cell
+centre `(col + 0.5, row + 0.5)`; cells in river cut-outs are interpolated from neighbours. The
+viewer bilinearly samples it for elevation read-outs, draped overlays, pins/labels, fly-to targets
+and terrain ray picking.
+
+### Calibration (THREE KINGDOMS `3k_main_map` family)
+
+The terrain meshes in `terrain.pack` → `terrain/campaigns/3k_dlc07_main_map/` use world coordinates
+`0..595.1 × 0..468` (16 × 13 tiles of 37.19375 units). The world → hex-cell transform is:
+
+```
+gx = 1.5 * worldX        gz = 1.5 * worldZ        (1 hex cell = 2/3 world units on both axes)
+```
+
+Verified against the game's `camera_heightmap.png` (Pearson r = 0.928 on vertex heights) and the
+`map.hex` land/sea flags (≈ 91 % per-vertex agreement; residuals sit on the coastline). The terrain
+covers grid cells `0..892.65 × 0..703` — the full 892 × 702 hex map (+ a sliver of the 13th tile row,
+some river models reach gz 729.75). River cut-outs cover ≈ 19 300 of 626 184 hex centres (3.1 %).
+
+---
+
 ## Validation notes
 
 * Every region id in `hexes.region` is either `0xFFFF` or a valid `regions.json` index.
 * `ground` values index the combined palette (`land` entries first, then `sea`).
+* `terrain/meshes.bin` chunk kinds are `0 | 1 | 2`; u16 indices must be `< vertexCount`; chunk
+  tables must sum to the header totals.
+* `terrain/heights.bin` dimensions must equal `grid.width × grid.height`.
 * Builder output is deterministic apart from `manifest.builtAt` / timestamps in headers.
 * The bundle is **derived from game data**: keep built bundles out of source control.

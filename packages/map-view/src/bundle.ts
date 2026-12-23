@@ -64,9 +64,24 @@ export async function loadBundle(baseUrl: string): Promise<Bundle> {
   const topY = new Float32Array(count);
   for (let i = 0; i < count; i++) topY[i] = minHeight + (relief[i] / 255) * (maxHeight - minHeight);
 
+  // Optional elevation raster (terrain/heights.bin, format in docs/bundle-format.md).
+  let elevation: Uint16Array | null = null;
+  if (manifest.terrain?.heights) {
+    const hres = await fetch(base + manifest.terrain.heights);
+    if (!hres.ok) throw new Error(`Failed to load ${manifest.terrain.heights} (HTTP ${hres.status})`);
+    const hbuf = await hres.arrayBuffer();
+    const hv = new DataView(hbuf);
+    const hmagic = String.fromCharCode(hv.getUint8(0), hv.getUint8(1), hv.getUint8(2), hv.getUint8(3));
+    if (hmagic !== 'TKHG') throw new Error(`heights.bin has bad magic "${hmagic}"`);
+    if (hv.getUint16(4, true) !== 1) throw new Error(`Unsupported heights.bin version ${hv.getUint16(4, true)}`);
+    const hw = hv.getUint32(8, true), hh = hv.getUint32(12, true);
+    if (hw !== width || hh !== height) throw new Error('heights.bin dimensions do not match hexes.bin');
+    elevation = new Uint16Array(hbuf, hv.getUint16(6, true) || 16, count);
+  }
+
   return {
     baseUrl: base, manifest, width, height, count,
     region, aoi, ground, climate, attrition, flags, road, river, trade, border, slot, restriction, relief,
-    topY, regions, settlements, aois,
+    topY, elevation, regions, settlements, aois,
   };
 }

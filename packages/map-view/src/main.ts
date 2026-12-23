@@ -6,6 +6,7 @@ import {
   FLAG_BEACH, FLAG_BRIDGE, FLAG_CLIFF, FLAG_IMPASSABLE, FLAG_SEA, FLAG_SPRAWL, NONE_U16,
 } from './types';
 import { popcount6 } from './hexmath';
+import { cellHeightWorld, hasElevation } from './elevation';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => document.querySelector(sel) as T;
 const $$ = <T extends HTMLElement = HTMLElement>(sel: string): T[] => Array.from(document.querySelectorAll(sel)) as T[];
@@ -108,9 +109,10 @@ async function boot(): Promise<void> {
     const tip = $('#tooltip');
     if (!info) { tip.hidden = true; return; }
     const reg = info.region;
+    const elev = info.elevation !== undefined ? ` · elev ${info.elevation.toFixed(1)}` : '';
     tip.innerHTML = `<div class="t-name"><span class="t-dot" style="background:${esc(reg?.colour ?? '#555')}"></span>${esc(reg?.name ?? 'Unassigned area')}</div>
       <div class="t-row">${esc(info.groundLabel)}${info.climateLabel !== '—' ? ` · ${esc(info.climateLabel)} climate` : ''}</div>
-      <div class="t-row">col ${info.col}, row ${info.row} — click to inspect</div>`;
+      <div class="t-row">col ${info.col}, row ${info.row}${elev} — click to inspect</div>`;
     tip.hidden = false;
     const rect = stage.getBoundingClientRect();
     let x = info.clientX - rect.left + 16;
@@ -134,6 +136,17 @@ async function boot(): Promise<void> {
         onHover: renderHover,
         onSelect: renderInspector,
         onModeChange: (mode) => syncModeButtons(mode),
+        onBusy: (text) => {
+          const el = $('#loading');
+          if (!el) return;
+          if (text) {
+            const t = $('#loading-text');
+            if (t) t.textContent = text;
+            el.style.display = 'flex';
+          } else {
+            el.style.display = 'none';
+          }
+        },
       },
     });
   } catch (e) {
@@ -197,10 +210,12 @@ async function boot(): Promise<void> {
   });
 
   const hasPaper = Boolean(m.raster?.overlay);
+  const hasTerrain = Boolean(m.terrain);
   const modeEl = $('#mode-options');
   modeEl.innerHTML = `
-    <button type="button" data-mode="hex" class="active">Hex board</button>
-    <button type="button" data-mode="paper" ${hasPaper ? '' : 'disabled title="No raster overlay in this bundle"'}>Illustrated map</button>`;
+    <button type="button" data-mode="hex" class="active" title="Abstract hex board (fastest, clearest data layers)">Hex board</button>
+    <button type="button" data-mode="terrain" ${hasTerrain ? 'title="Real 3D campaign terrain meshes from the game, coloured by the active layer"' : 'disabled title="This bundle has no 3D terrain"'}>Terrain 3D</button>
+    <button type="button" data-mode="paper" ${hasPaper ? 'title="Illustrated paper map raster"' : 'disabled title="No raster overlay in this bundle"'}>Illustrated</button>`;
   modeEl.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('button[data-mode]') as HTMLButtonElement | null;
     if (!btn || btn.disabled) return;
@@ -316,6 +331,7 @@ function emptyInspectorHtml(bundle: Bundle): string {
     <dt>Regions</dt><dd>${m.counts.landRegions} land · ${m.counts.seaRegions} sea</dd>
     <dt>Settlements</dt><dd>${m.counts.settlements} settlements · ${m.counts.ports} ports</dd>
     <dt>AOIs</dt><dd>${m.counts.areasOfInterest} painted areas</dd>
+    ${m.terrain ? `<dt>3D terrain</dt><dd>${m.terrain.counts.meshes} meshes (${m.terrain.counts.landMeshes} land · ${m.terrain.counts.seaMeshes} sea · ${m.terrain.counts.waterMeshes} rivers) · ${m.terrain.counts.vertices.toLocaleString()} verts · ${m.terrain.counts.triangles.toLocaleString()} tris</dd>` : ''}
     <dt>Template</dt><dd>${esc(m.source.hexFile)} (minor ${esc(m.source.hexMinorVersion)})</dd>
   </dl>`;
 }
@@ -355,10 +371,14 @@ function hexSectionHtml(bundle: Bundle, idx: number, label: (field: 'ground' | '
     trade ? `Trade route (${trade})` : null,
   ].filter(Boolean).join(' · ') || '—';
 
+  const elevHtml = hasElevation(bundle)
+    ? `<dt>Elevation</dt><dd>${cellHeightWorld(bundle, col, row).toFixed(2)} <span class="muted">terrain units</span></dd>`
+    : '';
   return `<div class="section-label">Hex ${col}, ${row}</div>
     <dl class="kv">
       <dt>Ground type</dt><dd>${gColor ? `<span class="dot-colour" style="display:inline-block;vertical-align:-1px;margin-right:5px;background:${esc(gColor)}"></span>` : ''}${esc(label('ground', g))}</dd>
       <dt>Climate</dt><dd>${esc(label('climate', cl))}</dd>
+      ${elevHtml}
       ${at !== 0xff ? `<dt>Attrition</dt><dd>${esc(label('attrition', at))}</dd>` : ''}
       <dt>Networks</dt><dd>${esc(edges)}</dd>
       <dt>Town slot</dt><dd>${slot >= 0 ? `#${slot}${slotName ? ` (${slotName})` : ''}` : '—'}</dd>
