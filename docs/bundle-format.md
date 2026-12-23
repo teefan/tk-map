@@ -18,6 +18,10 @@ The data side (`packages/map-builder`) knows Total War: THREE KINGDOMS; the rend
     textures/        optional textured terrain
       albedo.bin     base-colour texture array ("TKTA" v1)
       blend.bin      per-texel layer-index raster ("TKTB" v1)
+  vegetation/        optional tree / rock / foliage scatter ("TKVG" / "TKVI" v1)
+    models.bin       per-type merged LOD meshes
+    instances.bin    world placement list (x, y, z, type, variant)
+    tex/*.webp       base-colour leaf/bark/rock textures with alpha
 ```
 
 All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ `[0, width)`,
@@ -39,7 +43,8 @@ All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ 
 | `layers` | ordered layer definitions (see below) |
 | `render` | `{ relief: { minHeight, maxHeight }, gap }` — how the renderer turns `relief` into height and shrinks hex tiles for gaps |
 | `raster` | optional `{ overlay?, minimap? }` relative paths |
-| `terrain` | optional 3D terrain block (see [Terrain](#terrain-optional)) |
+| `terrain` | optional 3D terrain block (see [Vegetation](#vegetation-optional) and [Terrain](#terrain-optional)) |
+| `vegetation` | optional scatter block (trees, rocks, farm foliage; drawn in Terrain 3D) |
 
 ### Layer kinds
 
@@ -53,7 +58,11 @@ All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ 
 { "id": "roads", "name": "Roads", "kind": "hex-edge", "edge": "road",
   "color": "#f4c552", "width": 0.085, "widthTerrain": 0.28, "defaultVisible": true, "description": "…" }
 
-// 3) points (pins + HTML labels)
+// 3) vegetation scatter layer (instanced models from manifest.vegetation; shown in Terrain 3D)
+{ "id": "vegetation", "name": "Trees & rocks", "kind": "vegetation", "color": "#8fce5a",
+  "defaultVisible": true, "description": "…" }
+
+// 4) points (pins + HTML labels)
 { "id": "settlements", "name": "Settlements & ports", "kind": "points", "source": "settlements",
   "defaultVisible": true,
   "types": [ { "key": "settlement", "label": "Settlement", "color": "#f2c14e" },
@@ -351,6 +360,91 @@ some river models reach gz 729.75). River cut-outs cover ≈ 19 300 of 626 184 h
 
 ---
 
+## Vegetation (optional)
+
+Campaign scatter (trees, bamboo, shrubs, rocks, farm foliage) parsed from the game's
+`trees.campaign_tree_list` and its `.rigid_model_v2` tree models.
+
+### manifest.vegetation
+
+```jsonc
+"vegetation": {
+  "models": "vegetation/models.bin",
+  "instances": "vegetation/instances.bin",
+  "textures": [ { "index": 0, "file": "vegetation/tex/0_arid_trees_base_colour.webp", "name": "arid_trees_base_colour" }, … ],
+  "counts": { "types": 51, "instances": 112319, "trees": 105178, "rocks": 6917, "foliage": 224,
+              "vertices": 7482, "triangles": 14694951 },
+  "render": { "scale": 1.6, "lod": 2, "textureSize": 512 }
+}
+```
+
+* `counts.instances/trees/rocks/foliage` — scatter instances (trees = 38-byte list records, rocks/shrubs = 22-byte,
+  farm foliage/flowers = 34-byte). `counts.vertices` is the model geometry total; `counts.triangles` is the
+  rendered total (instances × per-type triangle count at the exported LOD).
+* `render.scale` — viewer units per world unit applied to every instance (uniform scale, default 1.6).
+* `render.lod` — LOD index exported from each model's LOD chain (0 = highest detail; default 2).
+* `render.textureSize` — max size of the converted WebP base-colour textures.
+* The viewer only draws vegetation in Terrain 3D mode, when the `vegetation` layer is enabled and the camera
+  distance is below **1500 viewer units** (so far-overview views stay clean and cheap; zoom in to see trees).
+
+### vegetation/models.bin — "TKVG" v1
+
+Little-endian. Header (32 bytes):
+
+| Offset | Type | Field |
+|---:|---|---|
+| 0 | char[4] | magic `TKVG` |
+| 4 | u16 | version = 1 |
+| 6 | u16 | headerSize = 32 |
+| 8 | u32 | typeCount |
+| 12 | u32 | totalVertexCount |
+| 16 | u32 | totalIndexCount |
+| 20 | u32 | stringBlobOffset |
+| 24 | u32 | stringBlobSize |
+| 28 | u32 | reserved |
+
+`typeCount` entries of 48 bytes:
+
+| Offset | Type | Field |
+|---:|---|---|
+| 0 | u8 | kind: `0` tree, `1` rock/shrub, `2` farm foliage / flowers |
+| 1 | u8 | texture index (into `manifest.vegetation.textures`; `255` none) |
+| 2 | u8 | LOD index exported |
+| 4 | u32 | vertexOffset |
+| 8 | u32 | vertexCount |
+| 12 | u32 | indexOffset |
+| 16 | u32 | indexCount (u16 triangle list) |
+| 20 | f32 | model height (maxY − minY, viewer-local units) |
+| 24 | u32 | nameOffset (absolute file offset into the string blob) |
+| 28 | u16 | nameLength |
+| 30..47 | — | reserved |
+
+Each vertex is 24 bytes: `f32 x, f32 y, f32 z` (model-local **viewer** space: x east, y up, z south —
+i.e. game x, y, −z with the material pivot baked in; world units), `f32 u, f32 v` (top-left origin, matched
+by textures loaded with `flipY = false`), `i8 nx, i8 ny, i8 nz` (normalized, `/127`), 1 pad byte.
+Triangle winding agrees with the stored normals.
+
+### vegetation/instances.bin — "TKVI" v1
+
+Header (16 bytes): `char[4] "TKVI"`, `u16 version = 1`, `u16 headerSize = 16`, `u32 count`, `u32 reserved`.
+Followed by `count` records of 16 bytes: `f32 x, f32 y, f32 z` (game world coordinates in world units),
+`u16 typeIndex`, `u8 variant (0..5)`, `u8 pad`. Records are sorted by `typeIndex`.
+
+Placement: viewer position `x = 1.5·colSpacing·x − W·colSpacing/2`, `z = H·rowSpacing/2 − 1.5·rowSpacing·z`,
+`y = (y − seaLevel)·heightScale`; yaw = `variant · 60°` + deterministic jitter; uniform scale `render.scale`.
+
+### Source data & build
+
+`trees.campaign_tree_list` (fast.pack → `campaign_maps/3k_main_map/display/trees/`) is a sequence of type blocks
+`[u16 nameLen][name][u32 count][count × record]`; record sizes 38 (trees), 22 (rocks/shrubs) and 34 (farm
+foliage/flowers) bytes; every record begins `f32 x, f32 y, f32 z, u8 1, u8 variant`. Block names map to model
+files by name, ignoring season words and variant digits (`bamboo_1` → `bamboo_1_summer`). Models are RMV2 v8
+`WeightedMaterial` parts (Static vertex format 0 or Sway 12/108) with multiple LODs; the builder bakes each
+pivot into the vertices, drops vertex colours, and exports the selected LOD merged per type. Base-colour DDS
+textures (leaf/bark/rock atlases with alpha) are converted to WebP via ImageMagick.
+
+---
+
 ## Validation notes
 
 * Every region id in `hexes.region` is either `0xFFFF` or a valid `regions.json` index.
@@ -358,6 +452,8 @@ some river models reach gz 729.75). River cut-outs cover ≈ 19 300 of 626 184 h
 * `terrain/meshes.bin` chunk kinds are `0 | 1 | 2`; u16 indices must be `< vertexCount`; chunk
   tables must sum to the header totals.
 * `terrain/heights.bin` dimensions must equal `grid.width × grid.height`.
+* `vegetation/models.bin` type kinds are `0 | 1 | 2`; texture indices are `< textures.length` or `255`; u16 indices are `< vertexCount`.
+* `vegetation/instances.bin` `typeIndex` values are `< typeCount`.
 * `terrain/textures/albedo.bin` layer count must match `textures.layers.length`; `blend.bin`
   dimensions must equal `grid.width × blendTexelsPerCell` and `grid.height × blendTexelsPerCell`;
   every blend index must be `< layerCount`.

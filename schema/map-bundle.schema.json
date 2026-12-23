@@ -124,6 +124,14 @@
         "terrainTriangles": {
           "type": "integer",
           "minimum": 0
+        },
+        "vegetationInstances": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "vegetationTypes": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -168,6 +176,9 @@
           },
           {
             "$ref": "#/$defs/pointsLayer"
+          },
+          {
+            "$ref": "#/$defs/vegetationLayer"
           }
         ]
       }
@@ -214,6 +225,9 @@
     },
     "terrain": {
       "$ref": "#/$defs/terrain"
+    },
+    "vegetation": {
+      "$ref": "#/$defs/vegetation"
     }
   },
   "$defs": {
@@ -582,6 +596,142 @@
               }
             }
           }
+        }
+      }
+    },
+    "vegetation": {
+      "type": "object",
+      "required": [
+        "models",
+        "instances",
+        "textures",
+        "counts",
+        "render"
+      ],
+      "properties": {
+        "models": {
+          "type": "string"
+        },
+        "instances": {
+          "type": "string"
+        },
+        "textures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "index",
+              "file",
+              "name"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "file": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": [
+            "types",
+            "instances",
+            "trees",
+            "rocks",
+            "foliage",
+            "vertices",
+            "triangles"
+          ],
+          "properties": {
+            "types": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "instances": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "trees": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rocks": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "foliage": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "vertices": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "triangles": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "render": {
+          "type": "object",
+          "required": [
+            "scale",
+            "lod",
+            "textureSize"
+          ],
+          "properties": {
+            "scale": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "lod": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "textureSize": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "vegetationLayer": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "color",
+        "defaultVisible"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "vegetation"
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "defaultVisible": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
         }
       }
     }

@@ -197,7 +197,7 @@ async function boot(): Promise<void> {
 
   const overlayEl = $('#layer-options');
   overlayEl.innerHTML = m.layers.filter((l) => l.kind !== 'hex-categorical').map((l) => {
-    const swatch = l.kind === 'hex-edge' ? l.color : (l.types[0]?.color ?? '#888888');
+    const swatch = l.kind === 'hex-edge' || l.kind === 'vegetation' ? l.color : (l.types[0]?.color ?? '#888888');
     return `<label class="option" title="${esc(l.description ?? '')}">
       <input type="checkbox" data-layer="${esc(l.id)}" ${l.defaultVisible ? 'checked' : ''}>
       <span class="swatch" style="background:${esc(swatch)}"></span>
@@ -356,6 +356,7 @@ function emptyInspectorHtml(bundle: Bundle): string {
     <dt>AOIs</dt><dd>${m.counts.areasOfInterest} painted areas</dd>
     ${m.terrain ? `<dt>3D terrain</dt><dd>${m.terrain.counts.meshes} meshes (${m.terrain.counts.landMeshes} land · ${m.terrain.counts.seaMeshes} sea · ${m.terrain.counts.waterMeshes} rivers) · ${m.terrain.counts.vertices.toLocaleString()} verts · ${m.terrain.counts.triangles.toLocaleString()} tris</dd>` : ''}
     ${m.terrain?.textures ? `<dt>Terrain textures</dt><dd>${m.terrain.textures.counts.layers} game base-colour layers (${m.terrain.textures.counts.size}px, ${m.terrain.textures.counts.usedLayers} used) · blend ${m.terrain.textures.counts.blendWidth}×${m.terrain.textures.counts.blendHeight} · repeat ${m.terrain.textures.tileRepeat} world units</dd>` : ''}
+    ${m.vegetation ? `<dt>Vegetation</dt><dd>${m.vegetation.counts.instances.toLocaleString()} instances (${m.vegetation.counts.trees.toLocaleString()} trees · ${m.vegetation.counts.rocks.toLocaleString()} rocks/shrubs · ${m.vegetation.counts.foliage} foliage) · ${m.vegetation.counts.types} model types · ${m.vegetation.counts.triangles.toLocaleString()} tris (LOD ${m.vegetation.render.lod})</dd>` : ''}
     <dt>Template</dt><dd>${esc(m.source.hexFile)} (minor ${esc(m.source.hexMinorVersion)})</dd>
   </dl>`;
 }

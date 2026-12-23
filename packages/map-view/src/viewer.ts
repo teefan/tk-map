@@ -11,6 +11,10 @@ import { buildEdgeGeometry, buildEdgeLayer } from './edges';
 import { buildPoints, placePointGroup, type PointGroup } from './points';
 import { applyTerrainSurfaceMaterials, loadTerrain, setTerrainColors, type TerrainLayer, type TerrainSurface } from './terrain';
 import { cellDisplayY, cellHeightWorld, gridDisplayY, hasElevation } from './elevation';
+import { loadVegetation, type VegetationLayer } from './vegetation';
+
+/** Vegetation scatter is only drawn when zoomed in closer than this camera distance (viewer units). */
+const VEGETATION_MAX_DISTANCE = 1500;
 import { LabelLayer, type LabelPoint } from './labels';
 import { Minimap, type MiniCorner } from './minimap';
 
@@ -83,6 +87,7 @@ export class MapViewer {
   private terrain: TerrainLayer | null = null;
   private terrainPromise: Promise<void> | null = null;
   private terrainSurface: TerrainSurface = 'colors';
+  private vegetation: VegetationLayer | null = null;
   private readonly hasTerrain: boolean;
   private readonly hasElevation: boolean;
   private readonly gapColour: THREE.Color;
@@ -329,7 +334,16 @@ export class MapViewer {
     const pins = this.pointGroups.get(id);
     if (pins) pins.mesh.visible = visible && on3d;
     if (def.kind === 'points') this.labels.setGroupVisible(def.source, visible);
+    if (def.kind === 'vegetation') this.updateVegetationVisibility();
     this.needsOverlay = true;
+  }
+
+  private updateVegetationVisibility(): void {
+    if (!this.vegetation) return;
+    this.vegetation.group.visible =
+      this.mode === 'terrain' &&
+      (this.layerVisible.get('vegetation') ?? true) &&
+      this.controls.getDistance() < VEGETATION_MAX_DISTANCE;
   }
 
   setMode(mode: ViewMode): void {
@@ -344,12 +358,20 @@ export class MapViewer {
           this.opts.callbacks.onBusy?.('Loading 3D terrain…');
           await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
           const anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-          const layer = await loadTerrain(this.bundle, { anisotropy });
+          const [layer, veg] = await Promise.all([
+            loadTerrain(this.bundle, { anisotropy }),
+            this.bundle.manifest.vegetation ? loadVegetation(this.bundle, anisotropy) : Promise.resolve(null),
+          ]);
           applyTerrainSurfaceMaterials(layer, this.terrainSurface);
           setTerrainColors(layer, this.bundle, this.baseLayer.field, this.baseLayer.palette, this.selectedRegion, this.terrainSurface);
           layer.group.visible = false;
           this.scene.add(layer.group);
           this.terrain = layer;
+          if (veg) {
+            veg.group.visible = false;
+            this.scene.add(veg.group);
+            this.vegetation = veg;
+          }
           this.buildTerrainEdges();
           this.terrainPromise = null;
           this.switchMode('terrain');
@@ -400,6 +422,7 @@ export class MapViewer {
     }
     for (const [id, g] of this.pointGroups) g.mesh.visible = on3d && (this.layerVisible.get(id) ?? true);
     if (this.terrain) this.terrain.group.visible = terrain;
+    this.updateVegetationVisibility();
     if (this.paperMesh) this.paperMesh.visible = this.mode === 'paper';
     if (terrain) this.renderer.setClearColor(this.gapColour, 1);
     else this.renderer.setClearColor(0x000000, 0);
@@ -694,6 +717,7 @@ export class MapViewer {
     } else {
       this.controls.update();
     }
+    this.updateVegetationVisibility();
     this.renderer.render(this.scene, this.camera);
     if (this.needsOverlay) {
       this.needsOverlay = false;

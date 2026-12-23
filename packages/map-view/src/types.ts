@@ -46,7 +46,27 @@ export interface PointsLayer {
   description?: string;
 }
 
-export type LayerDef = CategoricalLayer | EdgeLayer | PointsLayer;
+export interface VegetationLayerDef {
+  id: string;
+  name: string;
+  kind: 'vegetation';
+  color: string;
+  defaultVisible: boolean;
+  description?: string;
+}
+
+export type LayerDef = CategoricalLayer | EdgeLayer | PointsLayer | VegetationLayerDef;
+
+export interface VegetationManifest {
+  models: string;
+  instances: string;
+  textures: Array<{ index: number; file: string; name: string }>;
+  counts: {
+    types: number; instances: number; trees: number; rocks: number; foliage: number;
+    vertices: number; triangles: number;
+  };
+  render: { scale: number; lod: number; textureSize: number };
+}
 
 export interface TerrainTextureLayer {
   index: number;
@@ -119,6 +139,8 @@ export interface MapManifest {
     ports: number;
     terrainVertices?: number;
     terrainTriangles?: number;
+    vegetationInstances?: number;
+    vegetationTypes?: number;
   };
   files: { hexes: string; regions: string; settlements: string; aois: string };
   baseStyles: string[];
@@ -127,6 +149,8 @@ export interface MapManifest {
   raster?: { overlay?: string; minimap?: string };
   /** Optional 3D terrain meshes (kind "terrain-mesh" data, see docs/bundle-format.md). */
   terrain?: TerrainManifest;
+  /** Optional campaign vegetation scatter (trees, rocks, foliage); drawn in Terrain 3D mode. */
+  vegetation?: VegetationManifest;
 }
 
 export interface RegionInfo {

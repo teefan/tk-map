@@ -7,6 +7,7 @@ import { attritionPalette, climatePalette, fallbackRegionColor, groundPalette, t
 import { RpfmClient } from './rpfm.ts';
 import { buildTerrain, type TerrainManifestBlock } from './terrain.ts';
 import { buildTerrainTextures } from './terrain-textures.ts';
+import { buildVegetation, type VegetationManifestBlock } from './vegetation.ts';
 
 // ------------------------------------------------------------------ CLI args
 
@@ -25,10 +26,15 @@ interface Args {
   terrainTextures?: string;
   terrainTextureSize: number;
   terrainTextureRepeat: number;
+  trees?: string;
+  vegetation?: string;
+  treeLod: number;
+  treeScale: number;
+  treeTextureSize: number;
 }
 
 function parseArgs(argv: string[]): Args {
-  const args: Partial<Args> = { rpfm: 'ws://127.0.0.1:45127/ws', noRpfm: false, terrain: [], terrainHeightScale: 0.7, terrainTextureSize: 512, terrainTextureRepeat: 12 };
+  const args: Partial<Args> = { rpfm: 'ws://127.0.0.1:45127/ws', noRpfm: false, terrain: [], terrainHeightScale: 0.7, terrainTextureSize: 512, terrainTextureRepeat: 12, treeLod: 2, treeScale: 1.6, treeTextureSize: 512 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -66,6 +72,26 @@ function parseArgs(argv: string[]): Args {
         args.terrainTextureRepeat = v;
         break;
       }
+      case '--trees': args.trees = next(); break;
+      case '--vegetation': args.vegetation = next(); break;
+      case '--tree-lod': {
+        const v = Number(next());
+        if (!Number.isInteger(v) || v < 0 || v > 8) throw new Error('--tree-lod needs an integer 0..8');
+        args.treeLod = v;
+        break;
+      }
+      case '--tree-scale': {
+        const v = Number(next());
+        if (!Number.isFinite(v) || v <= 0) throw new Error('--tree-scale needs a positive number');
+        args.treeScale = v;
+        break;
+      }
+      case '--tree-texture-size': {
+        const v = Number(next());
+        if (!Number.isInteger(v) || v < 32 || v > 1024) throw new Error('--tree-texture-size needs an integer 32..1024');
+        args.treeTextureSize = v;
+        break;
+      }
       case '--help': case '-h':
         console.log(`Usage: node src/index.ts --hex <map.hex> --out <bundleDir> [options]
   --rpfm <ws-url>     RPFM server (default ws://127.0.0.1:45127/ws)
@@ -82,7 +108,13 @@ function parseArgs(argv: string[]): Args {
   --terrain-textures <dir>    extracted terrain/textures/campaign/default folder (base-colour DDS;
                               converted via ImageMagick magick) — required with --terrain-blend
   --terrain-texture-size <n>  albedo texture-array layer size in px (default 512)
-  --terrain-texture-repeat <n> world units per base-colour texture repeat (default 12)`);
+  --terrain-texture-repeat <n> world units per base-colour texture repeat (default 12)
+  --trees <file>              trees.campaign_tree_list (fast.pack → campaign_maps/<map>/display/trees)
+  --vegetation <dir>          folder scanned recursively for vegetation *.rigid_model_v2 + base-colour *.dds
+                              (fast.pack + models.pack rigidmodels/campaign/vegetation & rocks); requires --terrain
+  --tree-lod <n>              vegetation mesh LOD to export (0 = highest detail, default 2)
+  --tree-scale <n>            viewer scale for vegetation instances in viewer units/world unit (default 1.6)
+  --tree-texture-size <n>     max base-colour texture size in px for vegetation (default 512)`);
         process.exit(0);
       default:
         throw new Error(`Unknown argument: ${a}`);
@@ -451,6 +483,24 @@ async function main() {
     throw new Error('--terrain-blend / --terrain-textures require --terrain');
   }
 
+  // Vegetation / tree scatter (optional, requires terrain)
+  let vegetationBlock: VegetationManifestBlock | undefined;
+  if (args.trees !== undefined || args.vegetation !== undefined) {
+    if (args.trees === undefined || args.vegetation === undefined) throw new Error('--trees and --vegetation must be given together');
+    if (!terrainBlock) throw new Error('--trees/--vegetation require --terrain');
+    console.log('Building vegetation scatter (trees, rocks, foliage) ...');
+    const veg = buildVegetation({
+      treeList: resolve(args.trees),
+      modelsDir: resolve(args.vegetation),
+      outDir,
+      lod: args.treeLod,
+      scale: args.treeScale,
+      textureSize: args.treeTextureSize,
+      onLog: (msg) => console.log(msg),
+    });
+    vegetationBlock = veg.manifest;
+  }
+
   const mapId = args.mapId ?? hex.campaignMapName;
   const manifest = {
     schemaVersion: 1,
@@ -485,6 +535,10 @@ async function main() {
         terrainVertices: terrainBlock.counts.vertices,
         terrainTriangles: terrainBlock.counts.triangles,
       } : {}),
+      ...(vegetationBlock ? {
+        vegetationInstances: vegetationBlock.counts.instances,
+        vegetationTypes: vegetationBlock.counts.types,
+      } : {}),
     },
     files: { hexes: 'hexes.bin', regions: 'regions.json', settlements: 'settlements.json', aois: 'aois.json' },
     baseStyles: ['ground', 'climate', 'attrition'],
@@ -500,10 +554,14 @@ async function main() {
         types: [ { key: 'settlement', label: 'Settlement', color: '#f2c14e' }, { key: 'port', label: 'Port', color: '#59b7ff' } ] },
       { id: 'aois', name: 'Areas of interest', kind: 'points', source: 'aois', defaultVisible: true, description: 'Special marked hex areas (mountains, great wall, rivers, forests...).',
         types: [ { key: 'aoi', label: 'Area of interest', color: '#3ddc97' } ] },
+      ...(vegetationBlock ? [
+        { id: 'vegetation', name: 'Trees & rocks', kind: 'vegetation', color: '#8fce5a', defaultVisible: true, description: 'Campaign tree, bamboo, shrub, rock and farm-foliage scatter from trees.campaign_tree_list (shown in Terrain 3D).' },
+      ] : []),
     ],
     render: { relief: { minHeight: 0.07, maxHeight: 0.52 }, gap: 0.965 },
     raster: overlay || minimap ? { ...(overlay ? { overlay } : {}), ...(minimap ? { minimap } : {}) } : undefined,
     ...(terrainBlock ? { terrain: terrainBlock } : {}),
+    ...(vegetationBlock ? { vegetation: vegetationBlock } : {}),
   };
   writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
@@ -524,6 +582,11 @@ async function main() {
       console.log(`  terrain/textures/albedo.bin ${kb(statSync(join(outDir, 'terrain', 'textures', 'albedo.bin')).size)}  (${t.counts.layers} layers × ${t.counts.size}px RGBA, ${t.counts.usedLayers} used)`);
       console.log(`  terrain/textures/blend.bin  ${kb(statSync(join(outDir, 'terrain', 'textures', 'blend.bin')).size)}  (${t.counts.blendWidth}×${t.counts.blendHeight} layer indices, ${t.blendTexelsPerCell} texels/cell)`);
     }
+  }
+  if (vegetationBlock) {
+    console.log(`  vegetation/models.bin     ${kb(statSync(join(outDir, 'vegetation', 'models.bin')).size)}  (${vegetationBlock.counts.types} types, ${vegetationBlock.counts.vertices.toLocaleString()} verts)`);
+    console.log(`  vegetation/instances.bin  ${kb(statSync(join(outDir, 'vegetation', 'instances.bin')).size)}  (${vegetationBlock.counts.instances.toLocaleString()} instances: ${vegetationBlock.counts.trees} trees, ${vegetationBlock.counts.rocks} rocks/shrubs, ${vegetationBlock.counts.foliage} foliage)`);
+    console.log(`  vegetation/tex/*.webp     ${vegetationBlock.textures.length} textures`);
   }
 }
 
