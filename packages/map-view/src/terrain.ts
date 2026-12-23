@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Bundle, PaletteEntry } from './types';
+import type { Bundle, CategoricalField, PaletteEntry } from './types';
 import { gridToWorldX, gridToWorldZ } from './hexmath';
 
 /**
@@ -567,7 +567,7 @@ export function setTerrainDetail(layer: TerrainLayer, enabled: boolean): void {
 export function setTerrainColors(
   layer: TerrainLayer,
   bundle: Bundle,
-  field: 'ground' | 'climate' | 'attrition',
+  field: CategoricalField,
   palette: PaletteEntry[],
   selectedRegion: number,
   surface: TerrainSurface = 'colors',

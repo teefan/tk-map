@@ -1,4 +1,4 @@
-import type { Bundle, PaletteEntry, ViewMode } from './types';
+import type { Bundle, CategoricalField, PaletteEntry, ViewMode } from './types';
 import { hexWorldX, hexWorldZ, rectSize, rectWorldX, rectWorldZ, type GridFrame } from './hexmath';
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -19,7 +19,7 @@ export class Minimap {
   private base: HTMLCanvasElement;
   private baseCtx: CanvasRenderingContext2D;
   private palette: PaletteEntry[] = [];
-  private field: 'ground' | 'climate' | 'attrition';
+  private field: CategoricalField;
 
   constructor(canvas: HTMLCanvasElement, bundle: Bundle, frame: GridFrame) {
     this.canvas = canvas;
@@ -34,7 +34,7 @@ export class Minimap {
     this.field = first && first.kind === 'hex-categorical' ? first.field : 'ground';
   }
 
-  setBase(field: 'ground' | 'climate' | 'attrition', palette: PaletteEntry[]): void {
+  setBase(field: CategoricalField, palette: PaletteEntry[]): void {
     this.field = field;
     this.palette = palette;
     this.rebuildBase();

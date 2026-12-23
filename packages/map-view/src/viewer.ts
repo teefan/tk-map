@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { Bundle, CategoricalLayer, LayerDef, PointsLayer, RegionInfo, ViewMode } from './types';
+import type { Bundle, CategoricalField, CategoricalLayer, LayerDef, PointsLayer, RegionInfo, ViewMode } from './types';
 import { NONE_U16 } from './types';
 import {
   hexWorldX, hexWorldZ, makeFrame, rectSize, rectToHexIndex, rectWorldX, rectWorldZ,
@@ -34,6 +34,9 @@ export interface HoverInfo {
   row: number;
   /** Terrain elevation at this hex in world height units (when the bundle has an elevation raster). */
   elevation?: number;
+  /** Starting faction owning this hex's region (when the bundle has startpos enrichment). */
+  factionName?: string;
+  factionColour?: string;
   clientX: number;
   clientY: number;
 }
@@ -41,6 +44,8 @@ export interface HoverInfo {
 export interface Selection {
   regionId: number;
   hexIndex: number;
+  /** Selected historical character (startpos enrichment). */
+  characterId?: number;
 }
 
 export interface ViewerCallbacks {
@@ -85,7 +90,7 @@ export class MapViewer {
   private readonly layerDefs = new Map<string, LayerDef>();
   private readonly layerVisible = new Map<string, boolean>();
   private baseLayer: CategoricalLayer;
-  private readonly labelMaps: Record<'ground' | 'climate' | 'attrition', Map<number, string>>;
+  private readonly labelMaps: Record<CategoricalField, Map<number, string>>;
 
   private paperMesh: THREE.Mesh | null = null;
   private terrain: TerrainLayer | null = null;
@@ -101,11 +106,13 @@ export class MapViewer {
   private mode: ViewMode = 'hex';
   private selectedRegion = -1;
   private selectedHex = -1;
+  private selectedCharacterId = -1;
 
   private readonly labels: LabelLayer;
   private readonly minimap: Minimap;
   private readonly settlementPoints: LabelPoint[];
   private readonly aoiPoints: LabelPoint[];
+  private readonly characterPoints: LabelPoint[];
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
@@ -185,10 +192,11 @@ export class MapViewer {
     }
     this.settlementPoints = pts.settlementPoints;
     this.aoiPoints = pts.aoiPoints;
+    this.characterPoints = pts.characterPoints;
 
     const categorical = m.layers.filter((l): l is CategoricalLayer => l.kind === 'hex-categorical');
     this.baseLayer = categorical.find((l) => l.defaultVisible) ?? categorical[0];
-    this.labelMaps = { ground: new Map(), climate: new Map(), attrition: new Map() };
+    this.labelMaps = { ground: new Map(), climate: new Map(), attrition: new Map(), faction: new Map() };
     for (const layer of categorical) {
       const map = new Map<number, string>();
       for (const p of layer.palette) map.set(p.value, p.label);
@@ -197,7 +205,7 @@ export class MapViewer {
     this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, -1);
 
     // ----- labels + minimap
-    this.labels = new LabelLayer(init.labelsEl, this.settlementPoints, this.aoiPoints, (p) => this.onLabelPick(p));
+    this.labels = new LabelLayer(init.labelsEl, this.settlementPoints, this.aoiPoints, (p) => this.onLabelPick(p), this.characterPoints);
     for (const def of pointLayers) {
       if (!def.defaultVisible) this.labels.setGroupVisible(def.source, false);
     }
@@ -490,6 +498,7 @@ export class MapViewer {
     const rid = this.bundle.region[hexIndex];
     this.selectedHex = hexIndex;
     this.selectedRegion = rid === NONE_U16 ? -1 : rid;
+    this.selectedCharacterId = -1;
     this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, this.selectedRegion);
     this.updateTerrainColors();
     this.labels.setSelected(labelKey);
@@ -501,6 +510,7 @@ export class MapViewer {
     if (regionId == null || regionId < 0 || regionId >= this.bundle.regions.length) {
       this.selectedRegion = -1;
       this.selectedHex = -1;
+      this.selectedCharacterId = -1;
       this.labels.setSelected(null);
       this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, -1);
       this.updateTerrainColors();
@@ -510,11 +520,34 @@ export class MapViewer {
     }
     this.selectedRegion = regionId;
     this.selectedHex = -1;
+    this.selectedCharacterId = -1;
     this.labels.setSelected(labelKey);
     this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, regionId);
     this.updateTerrainColors();
     this.needsOverlay = true;
     this.opts.callbacks.onSelect({ regionId, hexIndex: -1 });
+  }
+
+  /** Selects a historical character (startpos enrichment); highlights their region and reports the selection. */
+  selectCharacter(characterId: number, labelKey: string | null = null): void {
+    const c = this.bundle.characters.find((x) => x.id === characterId);
+    if (!c) return;
+    this.selectedCharacterId = c.id;
+    this.selectedHex = -1;
+    this.selectedRegion = c.regionId >= 0 && c.regionId < this.bundle.regions.length ? c.regionId : -1;
+    this.labels.setSelected(labelKey ?? `c:${c.id}`);
+    this.board.updateColors(this.baseLayer.field, this.baseLayer.palette, this.selectedRegion);
+    this.updateTerrainColors();
+    this.needsOverlay = true;
+    this.opts.callbacks.onSelect({ regionId: this.selectedRegion, hexIndex: -1, characterId: c.id });
+  }
+
+  /** Flies the camera to a historical character and selects them. */
+  focusCharacter(characterId: number, labelKey: string | null = null): void {
+    const c = this.bundle.characters.find((x) => x.id === characterId);
+    if (!c) return;
+    this.flyToCell(c.col, c.row, 320);
+    this.selectCharacter(c.id, labelKey);
   }
 
   focusRegion(regionId: number): void {
@@ -599,6 +632,10 @@ export class MapViewer {
   // ------------------------------------------------------------------ labels + minimap + hover
 
   private onLabelPick(p: LabelPoint): void {
+    if (p.kind === 'character' && p.characterId !== undefined) {
+      this.focusCharacter(p.characterId, p.key);
+      return;
+    }
     const idx = Math.max(0, Math.min(this.bundle.count - 1, p.row * this.bundle.width + p.col));
     this.flyToCell(p.col, p.row, 300);
     const ridAt = this.bundle.region[idx];
@@ -721,13 +758,17 @@ export class MapViewer {
     const gVal = this.bundle.ground[idx];
     const cVal = this.bundle.climate[idx];
     const elevation = this.hasElevation ? cellHeightWorld(this.bundle, col, row) : undefined;
+    const region = rid === NONE_U16 ? undefined : this.bundle.regions[rid];
+    const fac = region?.factionId !== undefined ? this.bundle.factions[region.factionId] : undefined;
     this.opts.callbacks.onHover({
       hexIndex: idx,
       regionId: rid === NONE_U16 ? -1 : rid,
-      region: rid === NONE_U16 ? undefined : this.bundle.regions[rid],
+      region,
       groundLabel: gVal === 0xff ? '—' : this.labelMaps.ground.get(gVal) ?? '—',
       climateLabel: cVal === 0xff ? '—' : this.labelMaps.climate.get(cVal) ?? '—',
       col, row, elevation,
+      factionName: fac?.name,
+      factionColour: fac?.colour,
       clientX: this.pointer.x, clientY: this.pointer.y,
     });
   }

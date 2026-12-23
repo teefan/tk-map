@@ -53,6 +53,31 @@
         },
         "rpfmDb": {
           "type": "boolean"
+        },
+        "startpos": {
+          "type": "object",
+          "required": [
+            "file",
+            "campaign",
+            "season"
+          ],
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "campaign": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "season": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
         }
       }
     },
@@ -132,6 +157,14 @@
         "vegetationTypes": {
           "type": "integer",
           "minimum": 0
+        },
+        "factions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "characters": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -154,6 +187,12 @@
           "type": "string"
         },
         "aois": {
+          "type": "string"
+        },
+        "factions": {
+          "type": "string"
+        },
+        "characters": {
           "type": "string"
         }
       }
@@ -287,7 +326,8 @@
           "enum": [
             "ground",
             "climate",
-            "attrition"
+            "attrition",
+            "faction"
           ]
         },
         "group": {
@@ -379,7 +419,8 @@
         "source": {
           "enum": [
             "settlements",
-            "aois"
+            "aois",
+            "characters"
           ]
         },
         "types": {

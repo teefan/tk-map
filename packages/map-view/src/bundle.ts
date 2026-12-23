@@ -1,5 +1,6 @@
+import { NONE_U16 } from './types';
 import type {
-  AoiInfo, Bundle, MapManifest, RegionInfo, SettlementInfo,
+  AoiInfo, Bundle, CharacterInfo, FactionInfo, MapManifest, RegionInfo, SettlementInfo,
 } from './types';
 
 const HEXES_MAGIC = 'TKHX';
@@ -20,10 +21,12 @@ export async function loadBundle(baseUrl: string): Promise<Bundle> {
   const manifest = await fetchJson<MapManifest>(base + 'manifest.json');
   if (manifest.schemaVersion !== 1) throw new Error(`Unsupported bundle schemaVersion ${manifest.schemaVersion}`);
 
-  const [regions, settlements, aois, hexBuf] = await Promise.all([
+  const [regions, settlements, aois, factions, characters, hexBuf] = await Promise.all([
     fetchJson<RegionInfo[]>(base + manifest.files.regions),
     fetchJson<SettlementInfo[]>(base + manifest.files.settlements),
     fetchJson<AoiInfo[]>(base + manifest.files.aois),
+    manifest.files.factions ? fetchJson<FactionInfo[]>(base + manifest.files.factions) : Promise.resolve([] as FactionInfo[]),
+    manifest.files.characters ? fetchJson<CharacterInfo[]>(base + manifest.files.characters) : Promise.resolve([] as CharacterInfo[]),
     fetch(base + manifest.files.hexes).then((r) => {
       if (!r.ok) throw new Error(`Failed to load hexes.bin (HTTP ${r.status})`);
       return r.arrayBuffer();
@@ -64,6 +67,17 @@ export async function loadBundle(baseUrl: string): Promise<Bundle> {
   const topY = new Float32Array(count);
   for (let i = 0; i < count; i++) topY[i] = minHeight + (relief[i] / 255) * (maxHeight - minHeight);
 
+  // Per-hex starting faction derived from the region ownership (startpos enrichment).
+  const faction = new Uint8Array(count).fill(0xff);
+  if (factions.length) {
+    for (let i = 0; i < count; i++) {
+      const rid = region[i];
+      if (rid === NONE_U16) continue;
+      const fid = regions[rid]?.factionId;
+      if (fid !== undefined && fid >= 0 && fid < 255) faction[i] = fid;
+    }
+  }
+
   // Optional elevation raster (terrain/heights.bin, format in docs/bundle-format.md).
   let elevation: Uint16Array | null = null;
   if (manifest.terrain?.heights) {
@@ -81,7 +95,7 @@ export async function loadBundle(baseUrl: string): Promise<Bundle> {
 
   return {
     baseUrl: base, manifest, width, height, count,
-    region, aoi, ground, climate, attrition, flags, road, river, trade, border, slot, restriction, relief,
-    topY, elevation, regions, settlements, aois,
+    region, aoi, ground, climate, attrition, faction, flags, road, river, trade, border, slot, restriction, relief,
+    topY, elevation, regions, settlements, aois, factions, characters,
   };
 }

@@ -6,11 +6,13 @@ export interface PaletteEntry {
   group?: 'land' | 'sea';
 }
 
+export type CategoricalField = 'ground' | 'climate' | 'attrition' | 'faction';
+
 export interface CategoricalLayer {
   id: string;
   name: string;
   kind: 'hex-categorical';
-  field: 'ground' | 'climate' | 'attrition';
+  field: CategoricalField;
   group?: 'base';
   defaultVisible: boolean;
   description?: string;
@@ -40,7 +42,7 @@ export interface PointsLayer {
   id: string;
   name: string;
   kind: 'points';
-  source: 'settlements' | 'aois';
+  source: 'settlements' | 'aois' | 'characters';
   types: PointTypeDef[];
   defaultVisible: boolean;
   description?: string;
@@ -148,7 +150,10 @@ export interface MapManifest {
   title: string;
   game: string;
   builtAt: string;
-  source: { hexFile: string; hexMinorVersion: string; template: string; rpfmDb: boolean };
+  source: {
+    hexFile: string; hexMinorVersion: string; template: string; rpfmDb: boolean;
+    startpos?: { file: string; campaign: string | null; season: string | null };
+  };
   grid: {
     width: number;
     height: number;
@@ -171,8 +176,13 @@ export interface MapManifest {
     terrainTriangles?: number;
     vegetationInstances?: number;
     vegetationTypes?: number;
+    factions?: number;
+    characters?: number;
   };
-  files: { hexes: string; regions: string; settlements: string; aois: string };
+  files: {
+    hexes: string; regions: string; settlements: string; aois: string;
+    factions?: string; characters?: string;
+  };
   baseStyles: string[];
   layers: LayerDef[];
   render: { relief: { minHeight: number; maxHeight: number }; gap: number };
@@ -181,6 +191,21 @@ export interface MapManifest {
   terrain?: TerrainManifest;
   /** Optional campaign vegetation scatter (trees, rocks, foliage); drawn in Terrain 3D mode. */
   vegetation?: VegetationManifest;
+}
+
+export interface RegionBuildingInfo {
+  slot: number;
+  type: string;
+  key: string;
+  name: string;
+  chain: string | null;
+  level: number | null;
+}
+
+export interface RegionTraitInfo {
+  key: string;
+  name: string;
+  description: string;
 }
 
 export interface RegionInfo {
@@ -196,6 +221,49 @@ export interface RegionInfo {
   hexCount: number;
   centroid: { col: number; row: number };
   bounds: { colMin: number; rowMin: number; colMax: number; rowMax: number } | null;
+  /** Optional startpos enrichment. */
+  factionId?: number;
+  buildings?: RegionBuildingInfo[];
+  traits?: RegionTraitInfo[];
+}
+
+export interface FactionInfo {
+  id: number;
+  key: string;
+  name: string;
+  dynastyName: string;
+  colour: string;
+  secondaryColour: string;
+  category: string;
+  subculture: string;
+  subcultureName: string;
+  group: string | null;
+  groupName: string | null;
+  isRebel: boolean;
+  playable: boolean;
+  regionCount: number;
+  characterCount: number;
+}
+
+export interface CharacterInfo {
+  id: number;
+  name: string;
+  courtesy: string | null;
+  family: string | null;
+  factionId: number;
+  factionKey: string;
+  factionName: string;
+  colour: string;
+  role: string;
+  element: string | null;
+  classKey: string | null;
+  template: string | null;
+  historical: boolean;
+  col: number;
+  row: number;
+  regionId: number;
+  worldX: number;
+  worldZ: number;
 }
 
 export interface SettlementInfo {
@@ -229,6 +297,8 @@ export interface Bundle {
   ground: Uint8Array;
   climate: Uint8Array;
   attrition: Uint8Array;
+  /** Starting faction ownership per hex (index into `factions`; 0xff = none/unowned). */
+  faction: Uint8Array;
   flags: Uint8Array;
   road: Uint8Array;
   river: Uint8Array;
@@ -240,6 +310,9 @@ export interface Bundle {
   regions: RegionInfo[];
   settlements: SettlementInfo[];
   aois: AoiInfo[];
+  /** Optional startpos enrichment (empty arrays when the bundle has none). */
+  factions: FactionInfo[];
+  characters: CharacterInfo[];
   /** Precomputed top-surface height (viewer world y, bottom=0) per hex. */
   topY: Float32Array;
   /** Optional per-hex elevation raster (u16, quantized sea-level-relative world height). */

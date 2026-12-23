@@ -9,8 +9,10 @@ The data side (`packages/map-builder`) knows Total War: THREE KINGDOMS; the rend
   manifest.json      map metadata, grid transform, layer definitions, palettes, terrain config
   hexes.bin          packed per-hex data (little-endian)
   regions.json       regions (id = index used by hexes.bin)
-  settlements.json   main settlements + ports (town-slot clusters)
+  settlements.json   main settlements + ports (town-slot clusters; startpos names when enriched)
   aois.json          painted areas of interest
+  factions.json      optional starting factions (startpos enrichment; 34 on the 3k_dlc07 map)
+  characters.json    optional historical characters on map at start (startpos enrichment)
   raster/            optional illustrated map + minimap (webp/png)
   terrain/           optional 3D terrain (schema v1 add-on)
     meshes.bin       chunked terrain meshes ("TKTR" v1)
@@ -38,10 +40,10 @@ All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ 
 |---|---|
 | `schemaVersion` | `1` (additive fields: `terrain`, `widthTerrain`, `gapColour`) |
 | `mapId`, `title`, `game`, `builtAt` | identity / provenance |
-| `source` | `{ hexFile, hexMinorVersion, template, rpfmDb }` — where the bundle came from |
+| `source` | `{ hexFile, hexMinorVersion, template, rpfmDb, startpos? }` — where the bundle came from; `startpos: { file, campaign, season }` when built with `--startpos` |
 | `grid` | `{ width, height, layout: "flat-top-odd-q", rowZero: "bottom", size, colSpacing, rowSpacing, oddColOffset }` |
-| `counts` | quick stats for UI (incl. optional `terrainVertices`, `terrainTriangles`) |
-| `files` | names of the sibling data files |
+| `counts` | quick stats for UI (incl. optional `terrainVertices`, `terrainTriangles`, `factions`, `characters`) |
+| `files` | names of the sibling data files (incl. optional `factions`, `characters`) |
 | `baseStyles` | ids of the categorical layers eligible as the "base style" selector |
 | `layers` | ordered layer definitions (see below) |
 | `render` | `{ relief: { minHeight, maxHeight }, gap }` — how the renderer turns `relief` into height and shrinks hex tiles for gaps |
@@ -70,11 +72,23 @@ All JSON is UTF-8. Coordinates `(col, row)` are hex grid coordinates: `col` ∈ 
   "defaultVisible": true,
   "types": [ { "key": "settlement", "label": "Settlement", "color": "#f2c14e" },
              { "key": "port", "label": "Port", "color": "#59b7ff" } ] }
+
+// 5) optional starting-factions base style (startpos enrichment): palette values = faction ids
+{ "id": "factions", "name": "Starting factions", "kind": "hex-categorical", "field": "faction",
+  "group": "base", "defaultVisible": false, "description": "…",
+  "palette": [ { "value": 0, "key": "3k_main_faction_cao_cao", "label": "Cao Cao", "color": "#303B75" }, … ] }
+
+// 6) optional historical characters scatter (startpos enrichment)
+{ "id": "characters", "name": "Notable characters", "kind": "points", "source": "characters",
+  "defaultVisible": false, "description": "…",
+  "types": [ { "key": "character", "label": "Historical character", "color": "#f2c14e" } ] }
 ```
 
-`field` is one of `ground | climate | attrition`; `edge` is one of `road | river | trade | border`;
-`source` is one of `settlements | aois`. Palette `value`s match the byte stored in `hexes.bin`;
-`0xff` means "none" (rendered neutral). `widthTerrain` is the ribbon width used when the layer is
+`field` is one of `ground | climate | attrition | faction`; `edge` is one of `road | river | trade | border`;
+`source` is one of `settlements | aois | characters`. Palette `value`s for `ground` / `climate` /
+`attrition` match the byte stored in `hexes.bin`; for `faction` they are `id`s from `factions.json`
+and the viewer composes the per-hex palette byte from `regions[].factionId`. `0xff` means "none"
+(rendered neutral). `widthTerrain` is the ribbon width used when the layer is
 draped onto the 3D terrain (widths are wider there because they are drawn at map scale; fallback
 `width × 3`).
 
@@ -173,10 +187,22 @@ using the same mapping; picking in paper/terrain modes maps a world point back w
   "province": "3k_dlc06_province_hangu_pass", "provinceName": "Hangu Pass",
   "isCapital": true, "colour": "#C89664", "isSea": false, "playable": true,
   "hexCount": 107, "centroid": { "col": 386, "row": 480 },
-  "bounds": { "colMin": 380, "rowMin": 472, "colMax": 393, "rowMax": 489 } }
+  "bounds": { "colMin": 380, "rowMin": 472, "colMax": 393, "rowMax": 489 },
+  // optional startpos enrichment:
+  "factionId": 0,
+  "buildings": [ { "slot": 1, "type": "primary", "key": "3k_city_3", "name": "Large Town", "chain": "3k_city", "level": 3 },
+                 { "slot": 2, "type": "secondary", "key": "3k_district_market_inn_3", "name": "Clerk Travel Lodge", "chain": "3k_district_market_inn", "level": 3 } ],
+  "traits": [ { "key": "3k_main_campaign_roads_03", "name": "Imperial Highway", "description": "…" } ] }
 ```
 
-**settlements.json** — connected town-slot clusters:
+* `factionId` — index into `factions.json` (absent for sea / unowned regions).
+* `buildings` — built building slots extracted from the startpos (`type`: `primary | secondary | port`,
+  names resolved from `building_culture_variants__.loc`, placeholder port levels omitted).
+* `traits` — meaningful region effect bundles from `region_effect_bundles_tables` (province-name
+  placeholder bundles omitted; e.g. Dense Jungle, Nanman Lands, Imperial Highway, Ancient Capital).
+
+**settlements.json** — connected town-slot clusters (main settlement names come from
+`start_pos_settlements__.loc` when enriched):
 
 ```jsonc
 { "id": "settlement-0", "type": "settlement" | "port", "name": "Rinan",
@@ -190,6 +216,76 @@ using the same mapping; picking in paper/terrain modes maps a world point back w
 { "index": 0, "key": "3k_dlc07_main_aoi_dujiangyan", "name": "Dujiangyan Canal",
   "description": "…", "hexCount": 59, "centroid": { "col": 167, "row": 384 } }
 ```
+
+**factions.json** — optional startpos enrichment, array indexed by `id` (also the palette value of
+the `factions` layer):
+
+```jsonc
+{ "id": 0, "key": "3k_main_faction_cao_cao", "name": "Cao Cao", "dynastyName": "Wei",
+  "colour": "#303B75", "secondaryColour": "#CDBDBD",
+  "category": "playable", "subculture": "3k_main_chinese", "subcultureName": "Han Chinese",
+  "group": "3k_warlords", "groupName": "Warlords",
+  "isRebel": false, "playable": true, "regionCount": 29, "characterCount": 9 }
+```
+
+* `name` — starting faction/leader name (`factions_screen_adjective_<key>`, e.g. Cao Cao, Yuan Shao,
+  Sun Ce); `dynastyName` — kingdom name (`factions_screen_name_<key>`, e.g. Wei, Song, Wu).
+* `colour` / `secondaryColour` — `#RRGGBB` from `factions_tables` (`primary_colour_hex` /
+  `secondary_colour_hex`), used for the map fill, pin colours, label accents and legend dots.
+* `category` — `playable | major | minor | unplayable | …` from `factions_tables`; `playable` is true
+  only for `category == "playable"`.
+* `group` / `groupName` — faction group for the startpos campaign from
+  `faction_to_faction_groups_junctions_tables` (`3k_warlords`, `3k_nanman`, …), display name derived
+  from the key.
+* `regionCount` — regions owned at start (only regions present in this bundle); `characterCount` —
+  historical characters on the map belonging to the faction.
+
+**characters.json** — optional startpos enrichment: historical characters active on the map at start
+(86 on the current bundle):
+
+```jsonc
+{ "id": 2, "name": "Cao Cao", "courtesy": "Mengde", "family": "Cao",
+  "factionId": 0, "factionKey": "3k_main_faction_cao_cao", "factionName": "Cao Cao", "colour": "#303B75",
+  "role": "General", "element": "Earth", "classKey": "3k_general_earth",
+  "template": "3k_main_template_historical_cao_cao_hero_earth", "historical": true,
+  "col": 528, "row": 452, "regionId": 130, "worldX": 352.65185546875, "worldZ": 349.3653259277344 }
+```
+
+* Parsed from `PERSISTENT_CHARACTER` records under `WORLD/CHARACTER_GENERATOR/PERSISTENT_CHARACTER_STORAGE`
+  whose template contains `_historical_` (placeholders omitted) and that have an `ACTIVE_CHARACTER/LOCOMOTABLE`
+  position.
+* `name` is composed from `CHARACTER_NAME` localisation keys `[given, courtesy, family]` as
+  `"family given"` (or the family / courtesy text when one is empty); `courtesy` and `family` are kept
+  separately. `role` is the agent type (`General`), `element` is the five-element class when present
+  (`Earth | Fire | Water | Wood | Metal`, null for Nanman generals), `colour` is the faction colour.
+* World → grid: `col = floor(x · W / 595.1)`, `row = floor(z · H / 541.7862)` — the startpos uses map
+  extents 595.1 × 541.786 world units (the vertical factor is ≈1.2957, not the terrain meshes' 1.5).
+  Verified: 85 of 86 characters land inside a region owned by their own faction at start.
+* The viewer shows characters as coloured octahedron pins + faction-accented labels when the
+  **Notable characters** points layer is on (default off), lists them in search (`cao cao` → hero hit),
+  shows a character card + region card on click, and links region notables to their cards.
+
+### Startpos extraction — `--startpos <file>`
+
+The builder reads the campaign startpos directly (no Assembly Kit):
+
+1. **ESF reader** (`startpos.ts`) supports CAAB (3K startpos, u16 string sizes) and CBAB (u32).
+   The outer tree wraps the full 13 MB startpos in a `COMPRESSED_DATA` node (non-streamed LZMA1:
+   u32 uncompressed size + LZMA props/dictionary + payload); the builder converts it to an LZMA-alone
+   header and inflates it with `xz --format=lzma -dc`, then parses the inner ESF.
+2. **Extraction**: `REGION_OWNERSHIPS` (201 region → faction pairs), `REGION_MANAGER/REGIONS_ARRAY`
+   (settlement key, `CAMPAIGN_LOCALISATION` name key, `REGION_SLOT_MANAGER/REGION_SLOT_ARRAY` slots and
+   `REGION_BUILDING_MANAGER/BUILDING_BASE` building levels/owners), and `PERSISTENT_CHARACTER` records
+   (faction, template, name keys, class, `LOCOMOTABLE` coordinates).
+3. **DB resolution** (RPFM required): `factions_tables` + `text/db/factions__.loc`,
+   `faction_to_faction_groups_junctions`, `building_levels` + `building_culture_variants` +
+   `text/db/building_culture_variants__.loc`, `region_effect_bundles` + `text/db/effect_bundles__.loc`,
+   `text/db/start_pos_settlements__.loc`, `text/db/names__.loc`.
+
+Extract the file from `data.pack` → `campaigns/3k_dlc07_start_pos/startpos_romance.esf` (RPFM
+Extract & Inspect, or the TK Master Extract tab) and pass it with `--startpos`.
+
+---
 
 ---
 
@@ -564,5 +660,9 @@ by grouping `*_base_colour.dds` files by their season-stripped name (spring / su
   `detail.bin` size must match `textures.detail.size`.
 * `vegetation.seasonTextures` keys must be season ids; mapped base and alternate indices must be
   `< textures.length`.
+* `files.factions` / `files.characters` are either both present (startpos enrichment) or both absent.
+  Every `regions[].factionId` is a valid index into `factions.json`; a `factions` layer palette value
+  is a faction `id`; `characters[].factionId` is valid, `col`/`row` are inside the grid and
+  `characters[].regionId` is `-1` or a valid region id.
 * Builder output is deterministic apart from `manifest.builtAt` / timestamps in headers.
 * The bundle is **derived from game data**: keep built bundles out of source control.

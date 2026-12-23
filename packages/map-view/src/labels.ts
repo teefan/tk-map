@@ -1,20 +1,28 @@
 import * as THREE from 'three';
 
+export type LabelKind = 'settlement' | 'port' | 'aoi' | 'character';
+
 export interface LabelPoint {
   key: string;
-  kind: 'settlement' | 'port' | 'aoi';
+  kind: LabelKind;
   name: string;
   col: number;
   row: number;
   regionId: number;
   hexCount: number;
   description?: string;
+  /** Optional sub-label shown in the tooltip (characters: faction · role). */
+  subtitle?: string;
+  /** Optional accent colour (characters: faction colour). */
+  color?: string;
+  /** Character id for character labels. */
+  characterId?: number;
 }
 
 interface LabelItem {
   el: HTMLButtonElement;
   point: LabelPoint;
-  kind: 'settlement' | 'port' | 'aoi';
+  kind: LabelKind;
   priority: number;
   width: number;
   height: number;
@@ -30,7 +38,7 @@ export type LabelWorldPos = (p: LabelPoint) => { x: number; y: number; z: number
 export class LabelLayer {
   private container: HTMLElement;
   private items: LabelItem[] = [];
-  private kindsVisible = { settlement: true, port: true, aoi: true };
+  private kindsVisible = { settlement: true, port: true, aoi: true, character: true };
   private selectedKey: string | null = null;
   private readonly v = new THREE.Vector3();
 
@@ -39,6 +47,7 @@ export class LabelLayer {
     settlementPoints: LabelPoint[],
     aoiPoints: LabelPoint[],
     onPick: (p: LabelPoint) => void,
+    characterPoints: LabelPoint[] = [],
   ) {
     this.container = container;
     // AOI names repeat a lot ("The Great Wall" x15) — label only the largest area per name.
@@ -51,12 +60,15 @@ export class LabelLayer {
         return true;
       });
 
-    for (const p of [...settlementPoints, ...aoiLabels]) {
+    for (const p of [...settlementPoints, ...aoiLabels, ...characterPoints]) {
       const el = document.createElement('button');
       el.type = 'button';
-      el.className = `map-label${p.kind === 'aoi' ? ' aoi' : p.kind === 'port' ? ' port' : ''}`;
+      el.className = `map-label${p.kind === 'aoi' ? ' aoi' : p.kind === 'port' ? ' port' : p.kind === 'character' ? ' character' : ''}`;
       el.textContent = p.name;
-      el.title = p.kind === 'aoi' && p.description ? `${p.name} — ${p.description}` : p.name;
+      el.title = p.kind === 'aoi' && p.description
+        ? `${p.name} — ${p.description}`
+        : p.kind === 'character' && p.subtitle ? `${p.name} — ${p.subtitle}` : p.name;
+      if (p.kind === 'character' && p.color) el.style.setProperty('--char-color', p.color);
       el.style.display = 'none';
       el.style.transform = 'translate(-9999px,-9999px)';
       el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
@@ -65,15 +77,19 @@ export class LabelLayer {
         onPick(p);
       });
       container.appendChild(el);
-      const priority = p.kind === 'settlement' ? 300 + Math.min(p.hexCount, 40) : p.kind === 'aoi' ? 200 + Math.min(p.hexCount, 40) : 100 + Math.min(p.hexCount, 10);
+      const priority = p.kind === 'settlement' ? 300 + Math.min(p.hexCount, 40)
+        : p.kind === 'aoi' ? 200 + Math.min(p.hexCount, 40)
+          : p.kind === 'character' ? 150 : 100 + Math.min(p.hexCount, 10);
       this.items.push({ el, point: p, kind: p.kind, priority, width: 0, height: 0, visible: false });
     }
   }
 
-  setGroupVisible(source: 'settlements' | 'aois', visible: boolean): void {
+  setGroupVisible(source: 'settlements' | 'aois' | 'characters', visible: boolean): void {
     if (source === 'settlements') {
       this.kindsVisible.settlement = visible;
       this.kindsVisible.port = visible;
+    } else if (source === 'characters') {
+      this.kindsVisible.character = visible;
     } else {
       this.kindsVisible.aoi = visible;
     }
@@ -88,10 +104,10 @@ export class LabelLayer {
   }
 
   private hide(it: LabelItem): void {
-    if (it.visible) {
-      it.el.style.display = 'none';
-      it.visible = false;
-    }
+    // Always force display:none: a label being measured for the first time may have been
+    // switched to display:block before it collided (it.visible is still false then).
+    it.el.style.display = 'none';
+    it.visible = false;
   }
 
   update(camera: THREE.Camera, viewW: number, viewH: number, worldPos: LabelWorldPos, showPorts: boolean): void {

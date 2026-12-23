@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Bundle, PaletteEntry } from './types';
+import type { Bundle, CategoricalField, PaletteEntry } from './types';
 import { hexWorldX, hexWorldZ, type GridFrame } from './hexmath';
 
 const DEG = Math.PI / 180;
@@ -72,7 +72,7 @@ export class HexBoard {
   }
 
   /** Recolours all instances for a categorical layer + optional selected-region highlight. */
-  updateColors(field: 'ground' | 'climate' | 'attrition', palette: PaletteEntry[], selectedRegion: number): void {
+  updateColors(field: CategoricalField, palette: PaletteEntry[], selectedRegion: number): void {
     const lut = this.lut;
     const tmp = new THREE.Color();
     for (const entry of palette) {

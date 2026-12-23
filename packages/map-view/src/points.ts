@@ -21,6 +21,7 @@ export interface PointsBuildResult {
   groups: Map<string, PointGroup>;
   settlementPoints: LabelPoint[];
   aoiPoints: LabelPoint[];
+  characterPoints: LabelPoint[];
 }
 
 /** Places every instance of a points layer for the active map mode ('hex' board or 'terrain'). */
@@ -58,6 +59,7 @@ export function buildPoints(bundle: Bundle, frame: GridFrame, layers: PointsLaye
   const groups = new Map<string, PointGroup>();
   const settlementPoints: LabelPoint[] = [];
   const aoiPoints: LabelPoint[] = [];
+  const characterPoints: LabelPoint[] = [];
   const tmpColor = new THREE.Color();
 
   for (const layer of layers) {
@@ -82,6 +84,37 @@ export function buildPoints(bundle: Bundle, frame: GridFrame, layers: PointsLaye
           key: `s:${s.id}`,
           kind: s.type === 'port' ? 'port' : 'settlement',
           name: s.name, col: s.col, row: s.row, regionId: rid, hexCount: s.hexCount,
+        });
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.frustumCulled = false;
+      mesh.visible = layer.defaultVisible;
+      const group: PointGroup = { mesh, items };
+      placePointGroup(group, bundle, frame, 'hex');
+      groups.set(layer.id, group);
+    } else if (layer.source === 'characters') {
+      const chars = bundle.characters ?? [];
+      if (!chars.length) continue;
+      const geometry = new THREE.OctahedronGeometry(0.2, 0);
+      const material = new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.15 });
+      const mesh = new THREE.InstancedMesh(geometry, material, chars.length);
+      const items: PointItem[] = [];
+      for (let i = 0; i < chars.length; i++) {
+        const c = chars[i];
+        items.push({ col: c.col, row: c.row, scale: 1, lift: 0.36 });
+        tmpColor.set(c.colour || '#f2c14e');
+        mesh.setColorAt(i, tmpColor);
+        characterPoints.push({
+          key: `c:${c.id}`,
+          kind: 'character',
+          name: c.name,
+          subtitle: `${c.factionName} · ${c.role}${c.element ? ` · ${c.element}` : ''}`,
+          color: c.colour,
+          characterId: c.id,
+          col: c.col, row: c.row,
+          regionId: c.regionId,
+          hexCount: 1,
         });
       }
       mesh.instanceMatrix.needsUpdate = true;
@@ -127,5 +160,5 @@ export function buildPoints(bundle: Bundle, frame: GridFrame, layers: PointsLaye
       groups.set(layer.id, group);
     }
   }
-  return { groups, settlementPoints, aoiPoints };
+  return { groups, settlementPoints, aoiPoints, characterPoints };
 }
