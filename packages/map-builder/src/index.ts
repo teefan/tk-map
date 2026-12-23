@@ -1037,6 +1037,9 @@ async function main() {
         settlementSlotBuildings: settlements3dBlock.counts.slotBuildings,
         settlementSlotInstances: settlements3dBlock.counts.slotInstances,
         settlementSlotTriangles: settlements3dBlock.counts.slotTriangles,
+        settlementFillerSlots: settlements3dBlock.counts.fillerSlots,
+        settlementFillerInstances: settlements3dBlock.counts.fillerInstances,
+        settlementFillerTriangles: settlements3dBlock.counts.fillerTriangles,
       } : {}),
       ...(factions.length ? { factions: factions.length, characters: characters.length } : {}),
     },
@@ -1063,7 +1066,7 @@ async function main() {
         { id: 'vegetation', name: 'Trees & rocks', kind: 'vegetation', color: '#8fce5a', defaultVisible: true, description: 'Campaign tree, bamboo, shrub, rock and farm-foliage scatter from trees.campaign_tree_list (shown in Terrain 3D).' },
       ] : []),
       ...(settlements3dBlock ? [
-        { id: 'settlements3d', name: 'Settlement models', kind: 'settlements3d', color: '#e8c98a', defaultVisible: true, description: '3D settlement models: walls, gates, towers and platforms from BMD layout prefabs plus the district and port buildings placed on their slot anchors (shown in Terrain 3D).' },
+        { id: 'settlements3d', name: 'Settlement models', kind: 'settlements3d', color: '#e8c98a', defaultVisible: true, description: '3D settlement models: walls, gates, towers, gate-pass gatehouses and platforms from BMD layout prefabs, district and port buildings on slot anchors, and generic empty-slot filler props on unoccupied anchors (shown in Terrain 3D).' },
       ] : []),
     ],
     render: { relief: { minHeight: 0.07, maxHeight: 0.52 }, gap: 0.965 },

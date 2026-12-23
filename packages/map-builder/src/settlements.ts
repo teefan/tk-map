@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseBmdPrefab, selectBmdInstances, selectSlotAnchor, type BmdPrefab } from './bmd.ts';
+import { parseBmdPrefab, selectBmdInstances, selectSlotAnchor, settlementLevelBit, type BmdInstance, type BmdPrefab } from './bmd.ts';
 import { parseRmv2Model, type RmvModel } from './rmv2.ts';
 import type { RpfmClient } from './rpfm.ts';
 
@@ -42,6 +42,13 @@ export interface SettlementSlotGroup {
   levelExportType: string;
 }
 
+export interface SettlementFillerEntry {
+  /** Generic empty-slot prefab BMD path (e.g. `prefabs/campaign/empty_slot_1.bmd`). */
+  bmd: string;
+  /** Display export types from the DB (e.g. `settlement_level_5`; the building tier is inferred). */
+  exportTypes: string;
+}
+
 export interface SettlementDisplayDb {
   /** settlement key (`settlement:…`) → layout id. */
   layouts: Map<string, string>;
@@ -53,6 +60,12 @@ export interface SettlementDisplayDb {
   buildingIds: Map<string, string>;
   /** building level key → campaign slot group (secondary buildings placed at layout anchors). */
   slotGroups: Map<string, SettlementSlotGroup>;
+  /**
+   * `${style}:${cityLevel}` (`main` | `nanman`) → generic empty-slot prefab variants
+   * (`generic_slots_empty_city_<level>_v1..10`, ordered by variant) shown on empty
+   * active layout anchors (`building_state = normal`).
+   */
+  fillerSlots: Map<string, SettlementFillerEntry[]>;
   /** settlement key → yaw rotation in radians. */
   rotations: Map<string, number>;
 }
@@ -78,9 +91,28 @@ export async function fetchSettlementDisplayDb(client: RpfmClient): Promise<Sett
     if (layout && level && bm) layoutBuildings.set(`${layout}|${level}`, bm);
   }
   const displayBuildings = new Map<string, { bmd: string; exportTypes: string }>();
+  const fillerBuckets = new Map<string, Array<{ variant: number; bmd: string; exportTypes: string }>>();
   for (const r of dispT.rows) {
     const id = String(r.model_id ?? ''); const bmd = String(r.building_bmd ?? '').replace(/\\/g, '/');
     if (id && bmd) displayBuildings.set(id, { bmd, exportTypes: String(r.bmd_export_types ?? '') });
+    // Generic empty-slot filler prefabs (campaign_groups …generic_slots_empty_city_<level>):
+    // main `3k_main_building_model_generic_slots_empty_city_<level>[_v<v>]`,
+    // Nanman `3k_dlc06_building_model_generic_slots_empty_city_<level>[_v<v>]_nanman`.
+    const fm = /^3k_(main|dlc06)_building_model_generic_slots_empty_city_(\d+)(?:_v(\d+))?(_nanman)?$/.exec(id);
+    if (!fm || !bmd) continue;
+    const style = fm[1] === 'dlc06' ? 'nanman' : 'main';
+    if ((style === 'nanman') !== Boolean(fm[4])) continue;
+    const level = Number(fm[2]);
+    const variant = fm[3] ? Number(fm[3]) : 1;
+    const key = `${style}:${level}`;
+    let bucket = fillerBuckets.get(key);
+    if (!bucket) { bucket = []; fillerBuckets.set(key, bucket); }
+    bucket.push({ variant, bmd, exportTypes: String(r.bmd_export_types ?? '') });
+  }
+  const fillerSlots = new Map<string, SettlementFillerEntry[]>();
+  for (const [key, bucket] of fillerBuckets) {
+    bucket.sort((a, b) => a.variant - b.variant);
+    fillerSlots.set(key, bucket.map(({ bmd, exportTypes }) => ({ bmd, exportTypes })));
   }
   const buildingIds = new Map<string, string>();
   for (const r of idsT.rows) {
@@ -102,7 +134,7 @@ export async function fetchSettlementDisplayDb(client: RpfmClient): Promise<Sett
     const settlement = String(r.settlement ?? ''); const rot = Number(r.rotation ?? 0);
     if (settlement && Number.isFinite(rot)) rotations.set(settlement, rot);
   }
-  return { layouts, layoutBuildings, displayBuildings, buildingIds, slotGroups, rotations };
+  return { layouts, layoutBuildings, displayBuildings, buildingIds, slotGroups, fillerSlots, rotations };
 }
 
 export interface SettlementPlacement {
@@ -138,6 +170,14 @@ export interface Settlements3dManifestBlock {
     slotTriangles: number;
     /** Startpos buildings that could not be placed (missing anchor / prefab / mesh). */
     slotBuildingsSkipped: number;
+    /** Empty active layout anchors populated with generic filler prefabs (`empty_slot_*.bmd`). */
+    fillerSlots: number;
+    /** Model instances placed by the generic filler prefabs. */
+    fillerInstances: number;
+    /** Triangles placed by the generic filler prefabs. */
+    fillerTriangles: number;
+    /** Empty active layout anchors that could not be populated (missing prefab / mesh). */
+    fillerSlotsSkipped: number;
   };
   render: { scale: number; lod: number; textureSize: number };
 }
@@ -175,6 +215,10 @@ export interface Settlements3dBuildResult {
     slotInstances: number;
     slotTriangles: number;
     slotBuildingsSkipped: number;
+    fillerSlots: number;
+    fillerInstances: number;
+    fillerTriangles: number;
+    fillerSlotsSkipped: number;
   };
 }
 
@@ -202,6 +246,51 @@ function resolveGeometry(modelFiles: Map<string, string>, bmdPath: string): { ke
   return file ? { key: base, file } : null;
 }
 
+/** Slot groups whose empty anchors get generic `empty_slot_*.bmd` filler props. */
+const FILLER_SLOT_GROUPS = new Set([
+  'campaign_earth_default', 'campaign_metal_default', 'campaign_water_default',
+  'campaign_wood_default', 'campaign_fire_default',
+]);
+
+/** Building-tier export type for a settlement level (matches BMD `building_level` masks). */
+function fillerBuildingTier(level: number): 1 | 3 | 5 {
+  return level <= 3 ? 1 : level <= 6 ? 3 : 5;
+}
+
+/** FNV-1a 32-bit hash for deterministic prefab-variant selection per slot. */
+function hashString(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return h >>> 0;
+}
+
+/** Recognises a city building level key (`3k_city_5`, `3k_dlc06_city_2`). */
+function cityStyleOf(primary: string | null): { style: 'main' | 'nanman'; level: number } | null {
+  const m = primary ? /^3k_(dlc06_)?city_(\d+)$/i.exec(primary) : null;
+  return m ? { style: m[1] ? 'nanman' : 'main', level: Number(m[2]) } : null;
+}
+
+const SEASON_IN_MODEL = /(^|_)(spring|summer|autumn|harvest|winter)(?=_|\.|$)/i;
+
+/**
+ * Selects filler-prefab instances, collapsing seasonal alternates (`*_winter_small_1`,
+ * `*_autumn_small_1` … stored at the same transform) to one model.
+ */
+function selectFillerInstances(prefab: BmdPrefab, exportTypes: string): BmdInstance[] {
+  const out: BmdInstance[] = [];
+  const seen = new Set<string>();
+  for (const inst of selectBmdInstances(prefab, exportTypes)) {
+    const modelPath = prefab.models[inst.model] ?? '';
+    const base = modelPath.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
+    const family = base.replace(SEASON_IN_MODEL, '$1').replace(/__+/g, '_');
+    const key = `${family}|${inst.linear.join(',')}|${inst.translation.join(',')}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(inst);
+  }
+  return out;
+}
+
 interface InstanceDraft {
   settlementIndex: number;
   modelKey: string;
@@ -209,6 +298,8 @@ interface InstanceDraft {
   translation: [number, number, number];
   /** Placed through a layout slot anchor (district / port building or default palace). */
   slot?: boolean;
+  /** Placed by a generic empty-slot filler prefab on an unoccupied layout anchor. */
+  filler?: boolean;
 }
 
 /**
@@ -313,11 +404,13 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
     prefab: BmdPrefab;
     prefabPath: string;
     settlementLevel: number;
+    city: { style: 'main' | 'nanman'; level: number } | null;
     buildings: Array<{ key: string; type: string }>;
   }
   const prefabCache = new Map<string, BmdPrefab | null>();
   const works: PlacementWork[] = [];
   const unresolved: string[] = [];
+  let gatePassFallbacks = 0;
   const settlementLevelOf = (primary: string | null): number => {
     const m = primary ? /city_(\d+)$/i.exec(primary) : null;
     return m ? Number(m[1]) : 0;
@@ -335,9 +428,24 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
       const bm = opts.displayDb.buildingIds.get(lvl);
       if (bm) entry = opts.displayDb.displayBuildings.get(bm);
     }
-    if (!entry) { unresolved.push(`${pl.regionKey} (${lvl ?? 'no primary'})`); continue; }
-    const prefab = loadPrefab(prefabsByPath, entry.bmd, prefabCache);
-    if (!prefab) { unresolved.push(`${pl.regionKey} (${entry.bmd} not found/parsed)`); continue; }
+    let prefab: BmdPrefab | null = entry ? loadPrefab(prefabsByPath, entry.bmd, prefabCache) : null;
+    if (!prefab && layout === 'settlement_gate_layout_a') {
+      // The display row points at `land_layout_empty.bmd`, which is not shipped in any pack.
+      // Gate passes still have a walled gatehouse prefab shipped (all-wildcard 6 instances).
+      const gatePrefab = loadPrefab(prefabsByPath, 'prefabs/campaign/gate_battle_wall_01.bmd', prefabCache);
+      if (gatePrefab) {
+        prefab = gatePrefab;
+        entry = {
+          bmd: 'prefabs/campaign/gate_battle_wall_01.bmd',
+          exportTypes: entry?.exportTypes || 'settlement_level_1',
+        };
+        gatePassFallbacks++;
+      }
+    }
+    if (!entry || !prefab) {
+      unresolved.push(`${pl.regionKey} (${entry ? `${entry.bmd} not found/parsed` : (lvl ?? 'no primary')})`);
+      continue;
+    }
     works.push({
       settlementIndex: pl.settlementIndex,
       settlementKey: sk,
@@ -346,9 +454,11 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
       prefab,
       prefabPath: entry.bmd,
       settlementLevel: settlementLevelOf(lvl),
+      city: cityStyleOf(lvl),
       buildings: pl.buildings ?? [],
     });
   }
+  if (gatePassFallbacks > 0) log(`  settlements3d: using gate_battle_wall_01.bmd fallback for ${gatePassFallbacks} gate pass(es)`);
   if (unresolved.length) log(`  settlements3d: skipped ${unresolved.length} settlement(s) without prefab/mesh: ${unresolved.slice(0, 6).join(', ')}${unresolved.length > 6 ? ', …' : ''}`);
 
   // ---------------------------------------------------------------- collect instances + lazily parse models
@@ -366,6 +476,7 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
     exportTypes: string,
     anchor: { linear: ArrayLike<number>; translation: ArrayLike<number> } | null,
     slot: boolean,
+    filler = false,
   ): number => {
     const yaw = -w.rotation;
     const cy = Math.cos(yaw), sy = Math.sin(yaw);
@@ -373,20 +484,20 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
     const r00 = cy, r01 = 0, r02 = sy;
     const r10 = 0, r11 = 1, r12 = 0;
     const r20 = -sy, r21 = 0, r22 = cy;
-    const selected = selectBmdInstances(prefab, exportTypes);
+    const selected = filler ? selectFillerInstances(prefab, exportTypes) : selectBmdInstances(prefab, exportTypes);
     let added = 0;
     for (const inst of selected) {
       const modelPath = prefab.models[inst.model];
-      if (!modelPath) { skippedInstances++; continue; }
+      if (!modelPath) { if (!filler) skippedInstances++; continue; }
       const geo = resolveGeometry(modelFiles, modelPath);
-      if (!geo) { skippedInstances++; skippedNonSettlement++; continue; }
+      if (!geo) { if (!filler) { skippedInstances++; skippedNonSettlement++; } continue; }
       if (!modelCache.has(geo.key)) {
         let parsed: RmvModel | null = null;
         try { parsed = parseRmv2Model(readFileSync(geo.file), geo.key, lod); } catch { parsed = null; }
         modelCache.set(geo.key, parsed);
       }
       const model = modelCache.get(geo.key);
-      if (!model || !model.parts.length) { skippedInstances++; continue; }
+      if (!model || !model.parts.length) { if (!filler) skippedInstances++; continue; }
       if (!modelUsage.has(geo.key)) {
         modelUsage.set(geo.key, { name: geo.key, rv2Path: geo.file });
         const fallback = model.parts.find((p) => p.baseTexture)?.baseTexture ?? '';
@@ -421,6 +532,7 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
         linear: [l00, l01, l02, l10, l11, l12, l20, l21, l22],
         translation: [tx, ty, tz],
         ...(slot ? { slot: true } : {}),
+        ...(filler ? { filler: true } : {}),
       });
       added++;
     }
@@ -430,7 +542,10 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
   let slotBuildings = 0;
   let slotBuildingsSkipped = 0;
   let nanmanPalaces = 0;
+  let fillerSlots = 0;
+  let fillerSlotsSkipped = 0;
   const slotSkippedReasons: string[] = [];
+  const fillerSkippedReasons: string[] = [];
   const palaceOffsetFallback = { linear: [1, 0, 0, 0, 1, 0, 0, 0, 1], translation: [-2.9, 0, 0] };
 
   for (const w of works) {
@@ -456,6 +571,12 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
 
     // 3. Startpos district & port buildings placed on their slot-group anchors.
     const groupOrdinals = new Map<string, number>();
+    const occupiedSlots = new Map<string, Set<number>>();
+    const markOccupied = (group: string, index: number): void => {
+      let set = occupiedSlots.get(group);
+      if (!set) { set = new Set(); occupiedSlots.set(group, set); }
+      set.add(index);
+    };
     for (const b of w.buildings) {
       if (b.type === 'primary') continue;
       const sg = opts.displayDb.slotGroups.get(b.key);
@@ -467,6 +588,7 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
         index = (groupOrdinals.get(sg.group) ?? 0) + 1;
         groupOrdinals.set(sg.group, index);
       }
+      markOccupied(sg.group, index);
       const anchor = selectSlotAnchor(w.prefab, sg.group, index, w.settlementLevel);
       if (!anchor) {
         slotBuildingsSkipped++;
@@ -491,6 +613,49 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
         if (slotSkippedReasons.length < 8) slotSkippedReasons.push(`${b.key} (no usable mesh)`);
       }
     }
+
+    // 4. Generic filler props on empty active layout anchors. The game's
+    //    `campaign_groups` …generic_slots_empty_city_<level> groups pair `is_empty = true`
+    //    slot-group criteria (earth/metal/water/wood/fire default) with the ten
+    //    `empty_slot_<v>.bmd` prefabs. Their display rows only carry `settlement_level_N`;
+    //    the tier masks also need `building_level_1|3|5` derived from the city level.
+    if (w.city) {
+      const variants = opts.displayDb.fillerSlots.get(`${w.city.style}:${w.city.level}`);
+      if (variants?.length) {
+        const anchorLevel = w.city.level === 0 ? 1 : w.city.level;
+        const levelBit = settlementLevelBit(anchorLevel);
+        const seenSlots = new Set<string>();
+        for (const meta of w.prefab.slotAnchors) {
+          if (!(meta.levelMask & levelBit)) continue;
+          if (!FILLER_SLOT_GROUPS.has(meta.group)) continue;
+          const slotKey = `${meta.group}|${meta.index}`;
+          if (seenSlots.has(slotKey)) continue;
+          seenSlots.add(slotKey);
+          if (occupiedSlots.get(meta.group)?.has(meta.index)) continue;
+          const anchor = selectSlotAnchor(w.prefab, meta.group, meta.index, w.city.level);
+          if (!anchor) continue;
+          const start = hashString(`${w.settlementKey}|${meta.group}|${meta.index}`) % variants.length;
+          let added = 0;
+          for (let attempt = 0; attempt < variants.length && added === 0; attempt++) {
+            const variant = variants[(start + attempt) % variants.length];
+            const fillerPrefab = loadPrefab(prefabsByPath, variant.bmd, prefabCache);
+            if (!fillerPrefab) continue;
+            const exportTypes = /building_level_/.test(variant.exportTypes)
+              ? variant.exportTypes
+              : `${variant.exportTypes};building_level_${fillerBuildingTier(w.city.level)}`;
+            added = addPrefabInstances(w, fillerPrefab, exportTypes, anchor, false, true);
+          }
+          if (added > 0) fillerSlots++;
+          else {
+            fillerSlotsSkipped++;
+            if (fillerSkippedReasons.length < 8) fillerSkippedReasons.push(`${w.settlementKey ?? w.settlementIndex}:${meta.group}#${meta.index}`);
+          }
+        }
+      }
+    }
+  }
+  if (fillerSlotsSkipped > 0) {
+    log(`  settlements3d: skipped ${fillerSlotsSkipped} filler slot(s): ${fillerSkippedReasons.join(', ')}${fillerSlotsSkipped > fillerSkippedReasons.length ? ', …' : ''}`);
   }
   if (slotBuildingsSkipped > 0) {
     log(`  settlements3d: skipped ${slotBuildingsSkipped} slot building(s): ${slotSkippedReasons.join(', ')}${slotBuildingsSkipped > slotSkippedReasons.length ? ', …' : ''}`);
@@ -655,11 +820,12 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
   writeFileSync(join(outSet, 'instances.bin'), instBuf);
 
   const modelTriangles = models.map((m) => m.triangleCount);
-  let triangles = 0, slotInstances = 0, slotTriangles = 0;
+  let triangles = 0, slotInstances = 0, slotTriangles = 0, fillerInstances = 0, fillerTriangles = 0;
   for (const inst of placed) {
     const t = modelTriangles[inst.model] ?? 0;
     triangles += t;
     if (inst.slot) { slotInstances++; slotTriangles += t; }
+    if (inst.filler) { fillerInstances++; fillerTriangles += t; }
   }
   const renderedSettlements = new Set(placed.map((inst) => inst.settlementIndex)).size;
   const manifest: Settlements3dManifestBlock = {
@@ -677,10 +843,14 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
       slotInstances,
       slotTriangles,
       slotBuildingsSkipped,
+      fillerSlots,
+      fillerInstances,
+      fillerTriangles,
+      fillerSlotsSkipped,
     },
     render: { scale, lod, textureSize },
   };
-  log(`  settlements3d: ${renderedSettlements} settlements (${works.length} prefabs), ${placed.length} instances, ${models.length} models / ${parts.length} parts, ${triangles.toLocaleString()} triangles, ${textureRefs.length} textures, ${slotBuildings} slot buildings (${slotInstances} instances, ${slotTriangles.toLocaleString()} triangles), skipped ${skippedInstances} (${skippedNonSettlement} non-settlement/outside props)`);
+  log(`  settlements3d: ${renderedSettlements} settlements (${works.length} prefabs), ${placed.length} instances, ${models.length} models / ${parts.length} parts, ${triangles.toLocaleString()} triangles, ${textureRefs.length} textures, ${slotBuildings} slot buildings (${slotInstances} instances, ${slotTriangles.toLocaleString()} triangles), ${fillerSlots} filler slots (${fillerInstances} instances, ${fillerTriangles.toLocaleString()} triangles), skipped ${skippedInstances} (${skippedNonSettlement} non-settlement/outside props)`);
   return {
     manifest,
     stats: {
@@ -696,6 +866,10 @@ export function buildSettlements3d(opts: Settlements3dBuildOptions): Settlements
       slotInstances,
       slotTriangles,
       slotBuildingsSkipped,
+      fillerSlots,
+      fillerInstances,
+      fillerTriangles,
+      fillerSlotsSkipped,
     },
   };
 }

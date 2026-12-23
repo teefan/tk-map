@@ -1,6 +1,6 @@
 {
   "name": "@tk-map/view",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "description": "Data-driven three.js viewer for tk-map MapBundles",

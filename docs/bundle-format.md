@@ -663,11 +663,15 @@ tables), the startpos (settlement keys, primary building levels + built district
 * **prefabs** — `prefabs/campaign/**.bmd` from `fast.pack` and `data.pack` (layout prefabs such as
   `settlement_layouts/layouts_land/land_layout_a.bmd`, port layouts, `resource_*.bmd`, district
   building prefabs such as `me_labour.bmd` / `ea_palace.bmd` / `wa_market.bmd`, plus
-  `slot_default_nanman_palace.bmd`). 662 campaign prefabs parse; layout/season variants share the
+  `slot_default_nanman_palace.bmd`, `empty_slot_*.bmd` / `empty_slot_nanman_*.bmd`,
+  `gate_battle_wall_01.bmd`). 662 campaign prefabs parse; layout/season variants share the
   same header schema, while `slot_group_defaults` / `slot_building_area_destr_*` are FASTBIN0 v30
   battle prefabs and are not used.
 * **models** — `rigidmodels/campaign/settlements/**` from `fast.pack` and `models.pack`
-  (`.rigid_model_v2` geometry, `.wsmodel` wrappers, `textures/*.dds` base-colour maps).
+  (`.rigid_model_v2` geometry, `.wsmodel` wrappers, `textures/*.dds` base-colour maps), plus the
+  props/rocks/trees used by the empty-slot filler prefabs
+  (`props/194/194_bandit_torch_01`, `rocks/general/general_rock_scree_{1,2}`,
+  `vegetation/temperate/temperate_tree_katsura_small_1` and their base-colour DDS maps).
 
 Extract both folders recursively into one directory and pass it with `--settlement-models <dir>`,
 the prefabs with `--settlement-prefabs <dir>`:
@@ -693,7 +697,10 @@ The builder resolves each land settlement's display prefab through the DB:
    `(layout, primary building level)` in `campaign_settlement_display_settlement_layout_buildings`
    → `building_model` → `campaign_settlement_display_buildings` (`building_bmd`, `bmd_export_types`).
    This covers the 84 walled/port/gate capital layouts (e.g. `settlement_level_5;building_level_3` on
-   `land_layout_a.bmd`).
+   `land_layout_a.bmd`). Gate passes (`layout = settlement_gate_layout_a`) point at
+   `land_layout_empty.bmd`, which is not shipped in any pack; when that prefab is missing the
+   builder falls back to **`prefabs/campaign/gate_battle_wall_01.bmd`** (3 models, 6 instances,
+   1,122 triangles, all-wildcard condition masks) so the 9 gate passes get a gatehouse.
 2. Otherwise resolve the primary building level (e.g. `3k_resource_wood_farms_grain_3`) through
    `campaign_settlement_display_building_ids` → building model id → `campaign_settlement_display_buildings`
    (`resource_farm.bmd`, export types `settlement_level_3;building_level_3`).
@@ -716,6 +723,25 @@ The builder resolves each land settlement's display prefab through the DB:
    The default Nanman palace (`slot_default_nanman_palace.bmd`, selected by
    `settlement_level_<N>`) is placed on the `campaign_earth_palace` anchor as well, so its rotation
    follows rotated Nanman layouts.
+4. **Generic empty-slot filler props.** `campaign_settlement_display_buildings` also holds the
+   generic filler variants (`3k_main_building_model_generic_slots_empty_city_<level>[_v<v>]` for
+   main cities, `3k_dlc06_building_model_generic_slots_empty_city_<level>[_v<v>]_nanman` for Nanman;
+   level 0 has no `_v` suffix and maps to variant 1) → `empty_slot_<v>.bmd` /
+   `empty_slot_nanman_<v>.bmd`. For each city settlement (primary key `3k_[dlc06_]city_<level>`) the
+   builder enumerates the layout's slot anchors active at that settlement level (`0x0001` level 1 for
+   level 0), filters to the five element default slot groups (`campaign_earth_default`,
+   `campaign_metal_default`, `campaign_water_default`, `campaign_wood_default`,
+   `campaign_fire_default`; palace and port anchors excluded), skips anchors already occupied by a
+   placed startpos district building, and chooses a variant by deterministic FNV-1a hash of
+   `settlementKey|group|ordinal`, cycling through variants until one selects at least one
+   `building_normal`, `day` instance (some variants/levels have no normal-state instance, e.g.
+   Nanman level 5+). Display rows carry only `settlement_level_<N>`, so the builder appends the
+   tier mask `building_level_1` (levels 1–3), `building_level_3` (4–6) or `building_level_5`
+   (7–10). Seasonal duplicate instances of the same model family at identical transform
+   (`temperate_tree_katsura_{winter_,autumn_,harvest_,spring_,}small_1`) collapse to one entry.
+   The same models are also referenced by walled layouts/district prefabs; resolving them recovers
+   191 previously skipped prop instances. On the 3k_dlc07 map: **884 filler anchors · 9,229
+   instances · 591,887 triangles, 0 skipped**.
 
 ### manifest.settlements3d
 
@@ -724,25 +750,32 @@ The builder resolves each land settlement's display prefab through the DB:
   "models": "settlements/models.bin",
   "instances": "settlements/instances.bin",
   "textures": [ { "index": 0, "file": "settlements/tex/0_props_basecolour.webp", "name": "props_basecolour" }, … ],
-  "counts": { "models": 221, "parts": 355, "instances": 53419, "triangles": 2415984,
-              "settlements": 191, "skippedInstances": 2461,
+  "counts": { "models": 228, "parts": 366, "instances": 62893, "triangles": 3072149,
+              "settlements": 200, "skippedInstances": 2270,
               "slotBuildings": 176, "slotInstances": 13958, "slotTriangles": 627736,
-              "slotBuildingsSkipped": 1 },
+              "slotBuildingsSkipped": 1,
+              "fillerSlots": 884, "fillerInstances": 9229, "fillerTriangles": 591887,
+              "fillerSlotsSkipped": 0 },
   "render": { "scale": 0.4, "lod": 0, "textureSize": 512 }
 }
 ```
 
-* `counts.settlements` — settlements with at least one exported model (191 of 201 on the 3k_dlc07
-  map: 9 gate passes point at `land_layout_empty.bmd`, which the game does not ship, and a few
-  prefabs/levels select no model from the settlement models folder). Layout instances and district
-  buildings share the same TKSM/TKSI tables.
-* `counts.skippedInstances` — selected BMD instances whose model lies outside the settlement models
-  folder (bandit camp tents, BMD trees/rocks/lakes/decals) or had no geometry; they are not exported.
+* `counts.settlements` — settlements with at least one exported model (200 of 201 on the 3k_dlc07
+  map: 9 gate passes resolve through the `gate_battle_wall_01.bmd` fallback; one remaining
+  settlement selects no geometry from the settlement models folder). Layout instances, district
+  buildings and filler props share the same TKSM/TKSI tables.
+* `counts.skippedInstances` — selected BMD instances whose model was not found in the settlement
+  models folder (e.g. bandit camp tents, lakes, decals) or had no geometry; they are not exported.
 * `counts.slotBuildings` / `slotInstances` / `slotTriangles` — buildings placed through layout
   slot anchors (startpos district/harbour buildings + default Nanman palaces) and the instances /
   triangles they contributed (already included in the totals above).
 * `counts.slotBuildingsSkipped` — startpos non-primary buildings that could not be placed (no
   campaign slot group, missing anchor or missing prefab/mesh).
+* `counts.fillerSlots` / `fillerInstances` / `fillerTriangles` — unoccupied active default-element
+  layout anchors filled with generic `empty_slot_*.bmd` prefabs and the instances / triangles they
+  contributed (already included in the totals above).
+* `counts.fillerSlotsSkipped` — active anchors where no variant produced a usable normal-state
+  instance (missing prefab or geometry).
 * `render.scale` — viewer units per prefab unit (`--settlement-scale`, default 0.4 ≈ matches the
   game's 5×5-cell primary slot footprint for walled cities).
 * `render.lod` — LOD exported from multi-LOD models (`--settlement-lod`, default 0).
@@ -905,11 +938,14 @@ A zero group is a wildcard. The builder selects instances for `building_normal`,
 prefab's `bmd_export_types` (e.g. `settlement_level_5;building_level_3` → settlement-level bit of
 level 5 and building-level bit of level 3; district building prefabs use their display model's
 `bmd_export_types`, e.g. `settlement_level_1;building_level_1`, which pairs the building-tier stage
-with the settlement-stage slvl pieces). On the 3k_dlc07 map this yields 192 resolved prefabs → 191
-settlements with geometry, **53,419 instances**, **221 models / 355 material parts**, 16 base-colour
-textures (821 KB models + 2.92 MB instances) and **2,415,984 triangles** — including 176 district
-buildings (13,958 instances, 627,736 triangles). The viewer only draws the layer in Terrain 3D
-mode, when **Settlement models** is enabled and the camera distance is below **1800 viewer units**.
+with the settlement-stage slvl pieces; filler prefabs get `building_level_1|3|5` appended by
+settlement level). On the 3k_dlc07 map this yields 201 resolved prefabs → 200 settlements with
+geometry, **62,893 instances**, **228 models / 366 material parts**, 19 base-colour textures
+(856 KB models + 3.44 MB instances) and **3,072,149 triangles** — including 176 district buildings
+(13,958 instances, 627,736 triangles), 884 empty-slot filler anchors (9,229 instances, 591,887
+triangles) and 9 gate-pass gatehouses (54 instances, 10,098 triangles). The viewer only draws the
+layer in Terrain 3D mode, when **Settlement models** is enabled and the camera distance is below
+**1800 viewer units**.
 
 ---
 
@@ -935,7 +971,10 @@ mode, when **Settlement models** is enabled and the camera distance is below **1
   `settlementIndex < settlements.json.length`, `modelIndex < modelCount` and finite matrices
   (layout, anchored district-building and composed transforms share the same table).
 * `settlements3d.counts.slotInstances` / `slotTriangles` are subsets of `instances` / `triangles`;
-  `slotBuildings ≥ 0`, `slotBuildingsSkipped ≥ 0`.
+  `slotBuildings ≥ 0`, `slotBuildingsSkipped ≥ 0`; `fillerInstances` / `fillerTriangles` are
+  subsets of `instances` / `triangles`; `fillerSlots ≥ 0`, `fillerSlotsSkipped ≥ 0`.
+* `settlements3d.models.bin` / `instances.bin` include gate-pass gatehouses from the
+  `gate_battle_wall_01.bmd` fallback when `land_layout_empty.bmd` is absent from the prefab folder.
 * `settlements3d.textures[].index` matches the array index and every `part.textureIndex` is valid.
 * `files.factions` / `files.characters` are either both present (startpos enrichment) or both absent.
   Every `regions[].factionId` is a valid index into `factions.json`; a `factions` layer palette value

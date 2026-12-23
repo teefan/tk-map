@@ -89,6 +89,7 @@ export interface Settlements3dManifest {
     models: number; parts: number; instances: number; triangles: number;
     settlements: number; skippedInstances: number;
     slotBuildings?: number; slotInstances?: number; slotTriangles?: number; slotBuildingsSkipped?: number;
+    fillerSlots?: number; fillerInstances?: number; fillerTriangles?: number; fillerSlotsSkipped?: number;
   };
   render: { scale: number; lod: number; textureSize: number };
 }
