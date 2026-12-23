@@ -17,7 +17,7 @@
 export interface BmdInstance {
   model: number;
   /** Condition bitmask: bits 0-6 building_state, 7-11 building_level, 14-15 time_of_day,
-   *  16-26 settlement_level, 27-29 siege damage priority (bit 12-13 campaign_map_object_type). */
+   *  16-26 settlement_level, 27-29 siege damage priority (bits 12-13 campaign_map_object_type). */
   mask: number;
   /** Row-major 3×3 linear transform from the prefab record. */
   linear: [number, number, number, number, number, number, number, number, number];
@@ -27,9 +27,31 @@ export interface BmdInstance {
   property: string;
 }
 
+/**
+ * Building-slot anchor from the prefab trailer (record kind 4, e.g. `campaign_metal_default`).
+ * Slot anchors live in layout space; a settlement's secondary buildings are built on the anchor
+ * matching their slot group, slot index and settlement level.
+ */
+export interface BmdSlotAnchor {
+  /** Slot group key (anchor name), e.g. `campaign_metal_default`. */
+  group: string;
+  /** Slot ordinal within the group (0 = palace / water port, 1..N = district slots). */
+  index: number;
+  /** Settlement-level bitmask over `BMD_SETTLEMENT_LEVEL_VALUES` (bit i = value i). */
+  levelMask: number;
+  /** Siege damage priority bitmask (1 = high, 2 = low, 4 = medium). */
+  priorityMask: number;
+  /** Row-major 3×3 linear transform from the 4×4 anchor matrix. */
+  linear: [number, number, number, number, number, number, number, number, number];
+  /** Anchor translation in prefab/world units (last row of the anchor matrix). */
+  translation: [number, number, number];
+}
+
 export interface BmdPrefab {
   models: string[];
   instances: BmdInstance[];
+  /** Building-slot anchors decoded from the trailer (empty for prefabs without anchors). */
+  slotAnchors: BmdSlotAnchor[];
   /** Byte offset of the model table (diagnostics). */
   modelTableOffset: number;
   trailerSize: number;
@@ -142,10 +164,109 @@ function tryParseTables(buf: Buffer, start: number): BmdPrefab | null {
     }
     const trailerSize = buf.length - p;
     if (trailerSize < 100) return null;
-    return { models, instances, modelTableOffset: start, trailerSize };
+    return { models, instances, slotAnchors: parseSlotAnchors(buf.subarray(p)), modelTableOffset: start, trailerSize };
   } catch {
     return null;
   }
+}
+
+/**
+ * Scans the prefab trailer for building-slot anchor records (record kind 4).
+ *
+ * Each anchor record is:
+ *   u16 kind (= 4) · u32 slot index · u16 name length · name (slot group key)
+ *   · 4×4 affine matrix (16 × f32, last row = translation)
+ *   · u16 property length · property (`BHM_TERRAIN`)
+ *   · u32 condition count (= 1) · u32 mask · u32 0 · u32 universe (= 0x3fff)
+ *   · 15 bytes 0xff
+ *
+ * The mask is the high 16 bits of the standard BMD condition mask: bits 0-10 select
+ * `settlement_level` values (bit i = `BMD_SETTLEMENT_LEVEL_VALUES[i]`) and bits 11-13
+ * select the siege damage priority (1 = high, 2 = low, 4 = medium). Layout prefabs carry
+ * one anchor per (group, slot, level range); e.g. `campaign_metal_default` index 2 has one
+ * entry for settlement levels 1-3 and one for levels 4-10.
+ */
+function parseSlotAnchors(trailer: Buffer): BmdSlotAnchor[] {
+  const out: BmdSlotAnchor[] = [];
+  let o = 0;
+  while (o + 40 <= trailer.length) {
+    if (trailer.readUInt16LE(o) !== 4) { o++; continue; }
+    const index = trailer.readUInt32LE(o + 2);
+    const nameLen = trailer.readUInt16LE(o + 6);
+    if (index > 64 || nameLen < 4 || nameLen > 64) { o++; continue; }
+    const nameStart = o + 8;
+    const matrixStart = nameStart + nameLen;
+    const recMin = matrixStart + 64 + 2 + 4 + 31;
+    if (recMin > trailer.length) break;
+    let name = '';
+    let printable = true;
+    for (let i = 0; i < nameLen; i++) {
+      const c = trailer[nameStart + i];
+      if (c < 0x20 || c > 0x7e) { printable = false; break; }
+      name += String.fromCharCode(c);
+    }
+    if (!printable || !name.startsWith('campaign_')) { o++; continue; }
+    const linear: BmdSlotAnchor['linear'] = [
+      trailer.readFloatLE(matrixStart), trailer.readFloatLE(matrixStart + 4), trailer.readFloatLE(matrixStart + 8),
+      trailer.readFloatLE(matrixStart + 16), trailer.readFloatLE(matrixStart + 20), trailer.readFloatLE(matrixStart + 24),
+      trailer.readFloatLE(matrixStart + 32), trailer.readFloatLE(matrixStart + 36), trailer.readFloatLE(matrixStart + 40),
+    ];
+    const translation: BmdSlotAnchor['translation'] = [
+      trailer.readFloatLE(matrixStart + 48), trailer.readFloatLE(matrixStart + 52), trailer.readFloatLE(matrixStart + 56),
+    ];
+    let ok = index >= 0;
+    for (const v of linear) if (!Number.isFinite(v) || Math.abs(v) > 1e4) ok = false;
+    for (const v of translation) if (!Number.isFinite(v) || Math.abs(v) > 1e4) ok = false;
+    const propLen = trailer.readUInt16LE(matrixStart + 64);
+    const propStart = matrixStart + 66;
+    if (ok && propLen >= 4 && propLen <= 32 && propStart + propLen + 31 <= trailer.length) {
+      let prop = '';
+      for (let i = 0; i < propLen; i++) {
+        const c = trailer[propStart + i];
+        if (c < 0x20 || c > 0x7e) { prop = ''; break; }
+        prop += String.fromCharCode(c);
+      }
+      const t = propStart + propLen;
+      if (prop.startsWith('BHM_') && trailer.readUInt32LE(t) === 1 && trailer.readUInt32LE(t + 12) === 0x3fff) {
+        const mask = trailer.readUInt32LE(t + 4);
+        if ((mask & ~0x3fff) === 0) {
+          out.push({
+            group: name, index,
+            levelMask: mask & 0x7ff,
+            priorityMask: (mask >> 11) & 7,
+            linear, translation,
+          });
+          o = t + 31;
+          continue;
+        }
+      }
+    }
+    o++;
+  }
+  return out;
+}
+
+/** Bit of a settlement level number in the BMD `settlement_level` condition mask. */
+export function settlementLevelBit(level: number): number {
+  const idx = (BMD_SETTLEMENT_LEVEL_VALUES as readonly string[]).indexOf(`settlement_level_${level}`);
+  return idx >= 0 ? 1 << idx : 0;
+}
+
+/**
+ * Picks the anchor for a slot (group + ordinal) active at the given settlement level.
+ * Levels without a dedicated anchor (e.g. 0) fall back to the lowest level range (1).
+ */
+export function selectSlotAnchor(prefab: BmdPrefab, group: string, index: number, level: number): BmdSlotAnchor | null {
+  const candidates = prefab.slotAnchors.filter((a) => a.group === group && a.index === index);
+  if (!candidates.length) return null;
+  const bit = settlementLevelBit(level);
+  if (bit) {
+    const exact = candidates.find((a) => (a.levelMask & bit) !== 0);
+    if (exact) return exact;
+  }
+  // Levels without a dedicated anchor (e.g. 0) fall back to the lowest range (level 1), then any.
+  const lowBit = settlementLevelBit(1);
+  return candidates.find((a) => (a.levelMask & lowBit) !== 0) ?? candidates[0];
 }
 
 const HEADER_FIXED_BLOCK = 83; // bytes between the season list and the model table in settlement prefabs

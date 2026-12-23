@@ -823,11 +823,15 @@ async function main() {
       const reg = regions[s.regionId];
       const sp = reg ? spRegionByKey.get(reg.key) : undefined;
       const primary = sp?.slots.find((sl) => sl.type === 'primary' && sl.buildingLevelKey)?.buildingLevelKey ?? null;
+      const buildings = (sp?.slots ?? [])
+        .filter((sl) => sl.type !== 'primary' && sl.buildingLevelKey && !sl.buildingLevelKey.includes('placeholder'))
+        .map((sl) => ({ key: sl.buildingLevelKey as string, type: sl.type }));
       return [{
         settlementIndex: idx,
         settlementKey: sp?.settlementKey ?? null,
         regionKey: reg?.key ?? s.regionKey,
         primaryBuilding: primary,
+        buildings,
         col: s.col, row: s.row,
       }];
     });
@@ -1030,6 +1034,9 @@ async function main() {
         settlementModels: settlements3dBlock.counts.models,
         settlementInstances: settlements3dBlock.counts.instances,
         settlementTriangles: settlements3dBlock.counts.triangles,
+        settlementSlotBuildings: settlements3dBlock.counts.slotBuildings,
+        settlementSlotInstances: settlements3dBlock.counts.slotInstances,
+        settlementSlotTriangles: settlements3dBlock.counts.slotTriangles,
       } : {}),
       ...(factions.length ? { factions: factions.length, characters: characters.length } : {}),
     },
@@ -1056,7 +1063,7 @@ async function main() {
         { id: 'vegetation', name: 'Trees & rocks', kind: 'vegetation', color: '#8fce5a', defaultVisible: true, description: 'Campaign tree, bamboo, shrub, rock and farm-foliage scatter from trees.campaign_tree_list (shown in Terrain 3D).' },
       ] : []),
       ...(settlements3dBlock ? [
-        { id: 'settlements3d', name: 'Settlement models', kind: 'settlements3d', color: '#e8c98a', defaultVisible: true, description: '3D settlement models (walls, gates, towers, palaces, ports and resource sites) assembled from the game\'s BMD prefab layouts (shown in Terrain 3D).' },
+        { id: 'settlements3d', name: 'Settlement models', kind: 'settlements3d', color: '#e8c98a', defaultVisible: true, description: '3D settlement models: walls, gates, towers and platforms from BMD layout prefabs plus the district and port buildings placed on their slot anchors (shown in Terrain 3D).' },
       ] : []),
     ],
     render: { relief: { minHeight: 0.07, maxHeight: 0.52 }, gap: 0.965 },

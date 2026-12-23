@@ -654,14 +654,18 @@ by grouping `*_base_colour.dds` files by their season-stripped name (spring / su
 
 ## 3D settlements (optional)
 
-3D campaign settlements assembled from the game's FASTBIN0 `.bmd` prefab layouts. The builder needs
-the RPFM DB (`campaign_settlement_display_*` tables), the startpos (settlement keys + primary
-building levels), `--terrain` and two extracted data folders:
+3D campaign settlements assembled from the game's FASTBIN0 `.bmd` prefab layouts (walls, gates,
+towers and platforms) and district buildings placed on the layout trailer's slot anchors. The
+builder needs the RPFM DB (`campaign_settlement_display_*` + `building_levels_campaign_building_slot_groups`
+tables), the startpos (settlement keys, primary building levels + built district slots),
+`--terrain` and two extracted data folders:
 
 * **prefabs** — `prefabs/campaign/**.bmd` from `fast.pack` and `data.pack` (layout prefabs such as
-  `settlement_layouts/layouts_land/land_layout_a.bmd`, port layouts, `resource_*.bmd`, plus
+  `settlement_layouts/layouts_land/land_layout_a.bmd`, port layouts, `resource_*.bmd`, district
+  building prefabs such as `me_labour.bmd` / `ea_palace.bmd` / `wa_market.bmd`, plus
   `slot_default_nanman_palace.bmd`). 662 campaign prefabs parse; layout/season variants share the
-  same header schema.
+  same header schema, while `slot_group_defaults` / `slot_building_area_destr_*` are FASTBIN0 v30
+  battle prefabs and are not used.
 * **models** — `rigidmodels/campaign/settlements/**` from `fast.pack` and `models.pack`
   (`.rigid_model_v2` geometry, `.wsmodel` wrappers, `textures/*.dds` base-colour maps).
 
@@ -688,11 +692,30 @@ The builder resolves each land settlement's display prefab through the DB:
    `campaign_settlement_display_settlement_layouts`, look up
    `(layout, primary building level)` in `campaign_settlement_display_settlement_layout_buildings`
    → `building_model` → `campaign_settlement_display_buildings` (`building_bmd`, `bmd_export_types`).
-   This covers the 68 walled/port/gate capital layouts (e.g. `settlement_level_5;building_level_3` on
+   This covers the 84 walled/port/gate capital layouts (e.g. `settlement_level_5;building_level_3` on
    `land_layout_a.bmd`).
 2. Otherwise resolve the primary building level (e.g. `3k_resource_wood_farms_grain_3`) through
    `campaign_settlement_display_building_ids` → building model id → `campaign_settlement_display_buildings`
    (`resource_farm.bmd`, export types `settlement_level_3;building_level_3`).
+3. **District & port buildings (slot anchors).** For every non-primary startpos slot on a layout
+   settlement (secondary buildings + the harbour `port` slot), look up its building level key in
+   `building_levels_campaign_building_slot_groups` (row with `group_key` starting `campaign_`, e.g.
+   `3k_district_artisan_labour_2` → `campaign_metal_default`, `me_labour`,
+   `level_bmd_export_type = building_level_2`). Slot ordinal: `0` for `*_palace` groups and
+   `campaign_water_port`, otherwise 1-based in startpos slot order per group. The building's display
+   prefab comes from `campaign_settlement_display_building_ids` → model id →
+   `campaign_settlement_display_buildings` (`building_bmd`, `bmd_export_types` such as
+   `settlement_level_1;building_level_1`, or fallback `prefabs/campaign/<prefab_name>.bmd` with the
+   slot group's `level_bmd_export_type`). The settlement level (1-10) is parsed from the primary
+   building level key (`…_city_<N>`) and picks the matching slot anchor (levels 1-3 = small/unwalled
+   anchor, levels 4-10 = walled anchor; level 0 falls back to level 1). Building instances are
+   selected for `building_normal`, `day` + the display model's `bmd_export_types`, then parented to
+   the anchor transform. On the 3k_dlc07 map this places **176 buildings** (169 startpos district /
+   harbour buildings on 67 settlements + 7 default Nanman palaces) — 13,958 instances, 627,736
+   triangles; 1 startpos district building sits in a resource settlement outside the layouts.
+   The default Nanman palace (`slot_default_nanman_palace.bmd`, selected by
+   `settlement_level_<N>`) is placed on the `campaign_earth_palace` anchor as well, so its rotation
+   follows rotated Nanman layouts.
 
 ### manifest.settlements3d
 
@@ -701,17 +724,25 @@ The builder resolves each land settlement's display prefab through the DB:
   "models": "settlements/models.bin",
   "instances": "settlements/instances.bin",
   "textures": [ { "index": 0, "file": "settlements/tex/0_props_basecolour.webp", "name": "props_basecolour" }, … ],
-  "counts": { "models": 190, "parts": 303, "instances": 39612, "triangles": 1817670,
-              "settlements": 187, "skippedInstances": 2263 },
+  "counts": { "models": 221, "parts": 355, "instances": 53419, "triangles": 2415984,
+              "settlements": 191, "skippedInstances": 2461,
+              "slotBuildings": 176, "slotInstances": 13958, "slotTriangles": 627736,
+              "slotBuildingsSkipped": 1 },
   "render": { "scale": 0.4, "lod": 0, "textureSize": 512 }
 }
 ```
 
-* `counts.settlements` — settlements with at least one exported model (187 of 201 on the 3k_dlc07
-  map: 9 gate passes point at `land_layout_empty.bmd`, which the game does not ship, and 5
-  prefabs/levels select no model from the settlement models folder).
+* `counts.settlements` — settlements with at least one exported model (191 of 201 on the 3k_dlc07
+  map: 9 gate passes point at `land_layout_empty.bmd`, which the game does not ship, and a few
+  prefabs/levels select no model from the settlement models folder). Layout instances and district
+  buildings share the same TKSM/TKSI tables.
 * `counts.skippedInstances` — selected BMD instances whose model lies outside the settlement models
   folder (bandit camp tents, BMD trees/rocks/lakes/decals) or had no geometry; they are not exported.
+* `counts.slotBuildings` / `slotInstances` / `slotTriangles` — buildings placed through layout
+  slot anchors (startpos district/harbour buildings + default Nanman palaces) and the instances /
+  triangles they contributed (already included in the totals above).
+* `counts.slotBuildingsSkipped` — startpos non-primary buildings that could not be placed (no
+  campaign slot group, missing anchor or missing prefab/mesh).
 * `render.scale` — viewer units per prefab unit (`--settlement-scale`, default 0.4 ≈ matches the
   game's 5×5-cell primary slot footprint for walled cities).
 * `render.lod` — LOD exported from multi-LOD models (`--settlement-lod`, default 0).
@@ -780,21 +811,26 @@ Followed by `count` records of 56 bytes, sorted by model index:
 | 8 | f32[9] | row-major 3×3 linear part of the local transform |
 | 44 | f32[3] | local translation `x, y, z` |
 
-Transforms are stored **relative to the settlement anchor** and in viewer axes. For a BMD
+Transforms are stored **relative to the settlement anchor** and in viewer axes. For a layout BMD
 instance with row-major 3×3 `M` and translation `t` (game axes):
 
 ```
 S = diag(1, 1, -1)                       # game Z → viewer −Z
 R = R_y(−rotation)                        # settlement yaw from campaign_settlement_display_settlement_rotations
 linear      = scale · R · S · M · S
-translation = scale · R · S · (t + offset)
+translation = scale · R · S · t
 ```
 
-`offset` is `(-2.9, 0, 0)` for the Nanman `slot_default_nanman_palace.bmd` supplement (the Nanman
-layout prefabs only contain fences/terrain pieces; huts, halls and shelters come from the default
-Nanman palace slot prefab centred on the anchor). The viewer places the anchor at the cell centre
-`gridToWorldX(col + 0.5)`, `gridToWorldZ(row + 0.5)` and terrain elevation `cellDisplayY(col, row)`
-from `terrain/heights.bin`.
+District / port buildings are parented to a layout **slot anchor**. Both the building instance and
+the anchor are row-vector affine transforms `p' = p · A + tA` in game axes (the anchor's 4×4 matrix
+stores its linear part in the first 3×4 rows and the translation in the last row, elements 12–14).
+The builder composes `M_total = M_building · M_anchor` (linear `Rb · Ra`,
+translation `tb · Ra + ta`), then applies the same `S · M · S`, settlement yaw and scale formula.
+The 7 default Nanman palaces use the earth-palace anchor of their layout the same way (the Nanman
+layouts previously centred the palace at a fixed offset; rotated Nanman layouts such as layout C
+now place it correctly). The viewer anchors each instance at the cell centre
+`gridToWorldX(col + 0.5)`, `gridToWorldZ(row + 0.5)` and terrain elevation
+`cellDisplayY(col, row)` from `terrain/heights.bin`.
 
 ### BMD prefab records & selection
 
@@ -810,8 +846,46 @@ from `terrain/heights.bin`.
   `u16 20, u16 modelIndex`, 20 bytes of flags/ids, **row-major 3×3 matrix + translation** at +24
   (12 × f32), flags/ids, `u16 propLen` at +105, property name (`BHM_PARENT` / `BHM_TERRAIN`) at
   +107, 24 trailing bytes;
-* trailer: slot anchors / terrain material attachments / living-campaign composite scenes (not
-  exported).
+* trailer: a sequence of `u16 1 · u32 count` sections — `count` scene/effect records (record kind 6:
+  `u16 6 · u16 nameLen · name · 12 × f32 transform · flags · condition masks · u16 propLen · prop`,
+  names like `3k_main_campaign_city_slot_construction`, `…_destruction`, campfires and composite
+  scenes), terrain-flatten records (`WPLFT_SMOOTH`) and **slot anchor records** (kind 4, see below).
+
+#### BMD trailer slot anchors (record kind 4)
+
+Layout prefabs (`land_layout_a..h`, `dlc06_land_layout_*`, `port_layout1/2`, `dlc06_port_layout_*`)
+carry building-slot anchors in their trailer. Each anchor record is:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u16 | kind = 4 |
+| 2 | u32 | slot ordinal within the group (0 = palace / water port, 1..4 = district slots) |
+| 6 | u16 | name length |
+| 8 | char[] | slot group key (`campaign_metal_default`, `campaign_water_default`, `campaign_earth_palace`, …; anchors start with `campaign_`) |
+| 8+len | f32[16] | 4×4 row-major affine matrix (row-vector convention; translation at elements 12–14) |
+| 72+len | u16 | property length |
+| 74+len | char[] | property (`BHM_TERRAIN`) |
+| … | u32 × 4 | `1`, condition mask, `0`, universe `0x3fff` |
+| … | 15 bytes | `0xff` |
+
+The anchor condition mask is the **upper 16 bits of the BMD condition mask layout**: bits 0–10 are a
+`settlement_level` value bitmask (`bit i` = `BMD_SETTLEMENT_LEVEL_VALUES[i]`, i.e. the header enum
+order `0,1,10,2,3,4,5,6,7,8,9`) and bits 11–13 the siege-damage priority bitmask
+(`1 = high`, `2 = low`, `4 = medium`). The `0x3fff` universe covers both fields.
+
+* Land layouts have one anchor per (group, ordinal) for **levels 1–3** (`0x01a` = levels 1,2,3, the
+  small unwalled town placement, e.g. `0x081a` / `0x101a` / `0x201a` with priority high/low/medium)
+  and one per (group, ordinal) for **levels 4–10** (`0x7e4` = levels 4..10, raised/walled city
+  placement, e.g. `0x0fe4` / `0x17e4` / `0x27e4`). Early levels only have 11 usable slots (two of
+  each element + palace), walled cities all 17; layout C/D give the walled anchors raised Y
+  terraces and slightly rotated transforms.
+* Port layouts carry 19 anchors covering levels 1–10 (`0x7fe`; `0x0ffe` / `0x17fe` / `0x27fe`).
+* The priority bits identify which slots are damaged first during a siege (`settlement_siege_damage_priority`);
+  they do not hide anchors in the intact city view.
+
+The builder parses anchors with `parseSlotAnchors` and selects one with `selectSlotAnchor(prefab,
+group, ordinal, settlementLevel)` (exact level bit; level 0 falls back to the level-1 anchor, then
+any).
 
 The condition mask at record +8 packs enum values as bit fields (bit order matches the category
 string lists stored in the header):
@@ -827,11 +901,13 @@ string lists stored in the header):
 
 A zero group is a wildcard. The builder selects instances for `building_normal`, `day`, and the
 prefab's `bmd_export_types` (e.g. `settlement_level_5;building_level_3` → settlement-level bit of
-level 5 and building-level bit of level 3). This yields 192 resolved prefabs → 187 settlements
-with geometry, 39,612 instances, 190 models (303 material parts), 16 base-colour textures
-(724 KB models + 2.17 MB instances) and ≈ 1.82 M triangles on the 3k_dlc07 map; the viewer only
-draws the layer in Terrain 3D mode, when **Settlement models** is enabled and the camera distance
-is below **1800 viewer units**.
+level 5 and building-level bit of level 3; district building prefabs use their display model's
+`bmd_export_types`, e.g. `settlement_level_1;building_level_1`, which pairs the building-tier stage
+with the settlement-stage slvl pieces). On the 3k_dlc07 map this yields 192 resolved prefabs → 191
+settlements with geometry, **53,419 instances**, **221 models / 355 material parts**, 16 base-colour
+textures (821 KB models + 2.92 MB instances) and **2,415,984 triangles** — including 176 district
+buildings (13,958 instances, 627,736 triangles). The viewer only draws the layer in Terrain 3D
+mode, when **Settlement models** is enabled and the camera distance is below **1800 viewer units**.
 
 ---
 
@@ -854,7 +930,10 @@ is below **1800 viewer units**.
   `< textures.length`.
 * `settlements3d.models.bin` magic is `TKSM` v1 with `partStart + partCount ≤ partCount` and
   u16 indices `< vertexCount`; `settlements3d.instances.bin` magic is `TKSI` v1 with
-  `settlementIndex < settlements.json.length`, `modelIndex < modelCount` and finite matrices.
+  `settlementIndex < settlements.json.length`, `modelIndex < modelCount` and finite matrices
+  (layout, anchored district-building and composed transforms share the same table).
+* `settlements3d.counts.slotInstances` / `slotTriangles` are subsets of `instances` / `triangles`;
+  `slotBuildings ≥ 0`, `slotBuildingsSkipped ≥ 0`.
 * `settlements3d.textures[].index` matches the array index and every `part.textureIndex` is valid.
 * `files.factions` / `files.characters` are either both present (startpos enrichment) or both absent.
   Every `regions[].factionId` is a valid index into `factions.json`; a `factions` layer palette value

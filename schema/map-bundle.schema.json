@@ -177,6 +177,18 @@
         "settlementTriangles": {
           "type": "integer",
           "minimum": 0
+        },
+        "settlementSlotBuildings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "settlementSlotInstances": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "settlementSlotTriangles": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -978,7 +990,11 @@
             "instances",
             "triangles",
             "settlements",
-            "skippedInstances"
+            "skippedInstances",
+            "slotBuildings",
+            "slotInstances",
+            "slotTriangles",
+            "slotBuildingsSkipped"
           ],
           "properties": {
             "models": {
@@ -1002,6 +1018,22 @@
               "minimum": 0
             },
             "skippedInstances": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "slotBuildings": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "slotInstances": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "slotTriangles": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "slotBuildingsSkipped": {
               "type": "integer",
               "minimum": 0
             }
