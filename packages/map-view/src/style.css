@@ -86,6 +86,7 @@ button { font: inherit; }
 .option .opt-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .option .opt-desc { font-size: 11px; color: var(--faint); }
 
+.group-note { margin-top: 6px; font-size: 10.5px; color: var(--faint); line-height: 1.4; }
 .segmented { display: flex; background: #0a121b; border: 1px solid var(--line); border-radius: 9px; padding: 3px; gap: 3px; }
 .segmented button {
   flex: 1; padding: 6px 4px; border-radius: 7px; border: none; cursor: pointer;

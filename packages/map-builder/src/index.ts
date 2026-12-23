@@ -6,6 +6,7 @@ import { encodeHexesBin } from './hexes-bin.ts';
 import { attritionPalette, climatePalette, fallbackRegionColor, groundPalette, type PaletteEntry } from './palette.ts';
 import { RpfmClient } from './rpfm.ts';
 import { buildTerrain, type TerrainManifestBlock } from './terrain.ts';
+import { buildTerrainTextures } from './terrain-textures.ts';
 
 // ------------------------------------------------------------------ CLI args
 
@@ -20,10 +21,14 @@ interface Args {
   mapId?: string;
   terrain: string[];
   terrainHeightScale: number;
+  terrainBlend?: string;
+  terrainTextures?: string;
+  terrainTextureSize: number;
+  terrainTextureRepeat: number;
 }
 
 function parseArgs(argv: string[]): Args {
-  const args: Partial<Args> = { rpfm: 'ws://127.0.0.1:45127/ws', noRpfm: false, terrain: [], terrainHeightScale: 0.7 };
+  const args: Partial<Args> = { rpfm: 'ws://127.0.0.1:45127/ws', noRpfm: false, terrain: [], terrainHeightScale: 0.7, terrainTextureSize: 512, terrainTextureRepeat: 12 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -47,6 +52,20 @@ function parseArgs(argv: string[]): Args {
         args.terrainHeightScale = v;
         break;
       }
+      case '--terrain-blend': args.terrainBlend = next(); break;
+      case '--terrain-textures': args.terrainTextures = next(); break;
+      case '--terrain-texture-size': {
+        const v = Number(next());
+        if (!Number.isInteger(v) || v < 64 || v > 1024) throw new Error('--terrain-texture-size needs an integer between 64 and 1024');
+        args.terrainTextureSize = v;
+        break;
+      }
+      case '--terrain-texture-repeat': {
+        const v = Number(next());
+        if (!Number.isFinite(v) || v <= 0) throw new Error('--terrain-texture-repeat needs a positive number (world units per texture repeat)');
+        args.terrainTextureRepeat = v;
+        break;
+      }
       case '--help': case '-h':
         console.log(`Usage: node src/index.ts --hex <map.hex> --out <bundleDir> [options]
   --rpfm <ws-url>     RPFM server (default ws://127.0.0.1:45127/ws)
@@ -57,7 +76,13 @@ function parseArgs(argv: string[]): Args {
   --map-id <id>       override map id (defaults to the name inside map.hex)
   --terrain <dir>     add a folder of terrain .rigid_model_v2 meshes (repeatable):
                       global_meshes/ (land_mesh_*, sea_mesh_*) and models/ (river_*)
-  --terrain-height-scale <n>  viewer Y units per world height unit for 3D terrain (default 0.7)`);
+  --terrain-height-scale <n>  viewer Y units per world height unit for 3D terrain (default 0.7)
+  --terrain-blend <dir>       folder with global_blend.dds + texture_arrays.xml (terrain.pack
+                              → terrain/campaigns/<map>/global_map) — enables terrain textures
+  --terrain-textures <dir>    extracted terrain/textures/campaign/default folder (base-colour DDS;
+                              converted via ImageMagick magick) — required with --terrain-blend
+  --terrain-texture-size <n>  albedo texture-array layer size in px (default 512)
+  --terrain-texture-repeat <n> world units per base-colour texture repeat (default 12)`);
         process.exit(0);
       default:
         throw new Error(`Unknown argument: ${a}`);
@@ -401,6 +426,29 @@ async function main() {
     writeFileSync(join(outDir, 'terrain', 'meshes.bin'), terrain.meshesBin);
     writeFileSync(join(outDir, 'terrain', 'heights.bin'), terrain.heightsBin);
     terrainBlock = terrain.manifest;
+    if (args.terrainBlend !== undefined || args.terrainTextures !== undefined) {
+      if (args.terrainBlend === undefined || args.terrainTextures === undefined) {
+        throw new Error('--terrain-blend and --terrain-textures must be given together');
+      }
+      console.log('Building terrain texture array + blend raster ...');
+      const t0 = Date.now();
+      const textures = buildTerrainTextures({
+        blendDir: resolve(args.terrainBlend),
+        texturesDir: resolve(args.terrainTextures),
+        gridWidth: hex.width,
+        gridHeight: hex.height,
+        textureSize: args.terrainTextureSize,
+        tileRepeat: args.terrainTextureRepeat,
+        onLog: (msg) => console.log(msg),
+      });
+      mkdirSync(join(outDir, 'terrain', 'textures'), { recursive: true });
+      writeFileSync(join(outDir, 'terrain', 'textures', 'albedo.bin'), textures.albedoBin);
+      writeFileSync(join(outDir, 'terrain', 'textures', 'blend.bin'), textures.blendBin);
+      terrainBlock.textures = textures.manifest;
+      console.log(`  textures built in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    }
+  } else if (args.terrainBlend !== undefined || args.terrainTextures !== undefined) {
+    throw new Error('--terrain-blend / --terrain-textures require --terrain');
   }
 
   const mapId = args.mapId ?? hex.campaignMapName;
@@ -471,6 +519,11 @@ async function main() {
   if (terrainBlock) {
     console.log(`  terrain/meshes.bin  ${kb(statSync(join(outDir, 'terrain', 'meshes.bin')).size)}  (${terrainBlock.counts.meshes} meshes, ${terrainBlock.counts.vertices.toLocaleString()} verts, ${terrainBlock.counts.triangles.toLocaleString()} tris)`);
     console.log(`  terrain/heights.bin ${kb(statSync(join(outDir, 'terrain', 'heights.bin')).size)}  (${hex.width}×${hex.height} elevation raster)`);
+    if (terrainBlock.textures) {
+      const t = terrainBlock.textures;
+      console.log(`  terrain/textures/albedo.bin ${kb(statSync(join(outDir, 'terrain', 'textures', 'albedo.bin')).size)}  (${t.counts.layers} layers × ${t.counts.size}px RGBA, ${t.counts.usedLayers} used)`);
+      console.log(`  terrain/textures/blend.bin  ${kb(statSync(join(outDir, 'terrain', 'textures', 'blend.bin')).size)}  (${t.counts.blendWidth}×${t.counts.blendHeight} layer indices, ${t.blendTexelsPerCell} texels/cell)`);
+    }
   }
 }
 

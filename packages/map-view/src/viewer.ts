@@ -9,7 +9,7 @@ import {
 import { HexBoard } from './hexboard';
 import { buildEdgeGeometry, buildEdgeLayer } from './edges';
 import { buildPoints, placePointGroup, type PointGroup } from './points';
-import { loadTerrain, setTerrainColors, type TerrainLayer } from './terrain';
+import { applyTerrainSurfaceMaterials, loadTerrain, setTerrainColors, type TerrainLayer, type TerrainSurface } from './terrain';
 import { cellDisplayY, cellHeightWorld, gridDisplayY, hasElevation } from './elevation';
 import { LabelLayer, type LabelPoint } from './labels';
 import { Minimap, type MiniCorner } from './minimap';
@@ -82,6 +82,7 @@ export class MapViewer {
   private paperMesh: THREE.Mesh | null = null;
   private terrain: TerrainLayer | null = null;
   private terrainPromise: Promise<void> | null = null;
+  private terrainSurface: TerrainSurface = 'colors';
   private readonly hasTerrain: boolean;
   private readonly hasElevation: boolean;
   private readonly gapColour: THREE.Color;
@@ -118,6 +119,7 @@ export class MapViewer {
     this.frame = makeFrame(this.grid);
     const m = init.bundle.manifest;
     this.hasTerrain = Boolean(m.terrain);
+    this.terrainSurface = m.terrain?.textures ? 'textured' : 'colors';
     this.hasElevation = hasElevation(init.bundle);
     this.gapColour = new THREE.Color(m.terrain?.render.gapColour ?? '#143a57');
 
@@ -298,12 +300,23 @@ export class MapViewer {
     this.baseLayer = def;
     this.board.updateColors(def.field, def.palette, this.selectedRegion);
     this.minimap.setBase(def.field, def.palette);
-    if (this.terrain) setTerrainColors(this.terrain, this.bundle, def.field, def.palette, this.selectedRegion);
+    if (this.terrain) setTerrainColors(this.terrain, this.bundle, def.field, def.palette, this.selectedRegion, this.terrainSurface);
+    this.needsOverlay = true;
+  }
+
+  /** Switches the Terrain 3D land surface between game textures and layer colours. */
+  setTerrainSurface(surface: TerrainSurface): void {
+    if (surface === 'textured' && !this.bundle.manifest.terrain?.textures) return;
+    this.terrainSurface = surface;
+    if (this.terrain) {
+      applyTerrainSurfaceMaterials(this.terrain, surface);
+      this.updateTerrainColors();
+    }
     this.needsOverlay = true;
   }
 
   private updateTerrainColors(): void {
-    if (this.terrain) setTerrainColors(this.terrain, this.bundle, this.baseLayer.field, this.baseLayer.palette, this.selectedRegion);
+    if (this.terrain) setTerrainColors(this.terrain, this.bundle, this.baseLayer.field, this.baseLayer.palette, this.selectedRegion, this.terrainSurface);
   }
 
   setLayerVisible(id: string, visible: boolean): void {
@@ -330,8 +343,10 @@ export class MapViewer {
         try {
           this.opts.callbacks.onBusy?.('Loading 3D terrain…');
           await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
-          const layer = await loadTerrain(this.bundle);
-          setTerrainColors(layer, this.bundle, this.baseLayer.field, this.baseLayer.palette, this.selectedRegion);
+          const anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+          const layer = await loadTerrain(this.bundle, { anisotropy });
+          applyTerrainSurfaceMaterials(layer, this.terrainSurface);
+          setTerrainColors(layer, this.bundle, this.baseLayer.field, this.baseLayer.palette, this.selectedRegion, this.terrainSurface);
           layer.group.visible = false;
           this.scene.add(layer.group);
           this.terrain = layer;

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseRmv2 } from './rmv2.ts';
+import type { TerrainTexturesManifest } from './terrain-textures.ts';
 
 /**
  * Terrain pipeline for THREE KINGDOMS campaign maps.
@@ -66,6 +67,8 @@ export interface TerrainManifestBlock {
   counts: { meshes: number; landMeshes: number; seaMeshes: number; waterMeshes: number; vertices: number; triangles: number };
   grid: { width: number; height: number; seaLevel: number; heightMin: number; heightMax: number };
   render: { heightScale: number; gapColour: string };
+  /** Optional textured-terrain data (albedo texture array + layer blend raster). */
+  textures?: TerrainTexturesManifest;
 }
 
 export interface TerrainBuildResult {

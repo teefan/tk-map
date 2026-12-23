@@ -48,6 +48,22 @@ export interface PointsLayer {
 
 export type LayerDef = CategoricalLayer | EdgeLayer | PointsLayer;
 
+export interface TerrainTextureLayer {
+  index: number;
+  group: string;
+  label: string;
+  source: string;
+}
+
+export interface TerrainTexturesManifest {
+  albedo: string;
+  blend: string;
+  counts: { layers: number; size: number; blendWidth: number; blendHeight: number; usedLayers: number };
+  blendTexelsPerCell: number;
+  tileRepeat: number;
+  layers: TerrainTextureLayer[];
+}
+
 export interface TerrainManifest {
   data: string;
   heights: string;
@@ -72,6 +88,8 @@ export interface TerrainManifest {
     /** Canvas clear colour while the terrain is shown (visible through river cut-outs). */
     gapColour?: string;
   };
+  /** Optional textured terrain: base-colour texture array + per-texel layer index raster. */
+  textures?: TerrainTexturesManifest;
 }
 
 export interface MapManifest {

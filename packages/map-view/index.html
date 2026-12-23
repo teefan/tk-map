@@ -29,6 +29,14 @@
           <div class="group-title">Base map</div>
           <div id="mode-options" class="segmented"></div>
         </section>
+        <section class="group" id="surface-group" hidden>
+          <div class="group-title">Terrain surface</div>
+          <div id="surface-options" class="segmented">
+            <button type="button" data-surface="textured" class="active" title="Game base-colour textures mapped from global_blend.dds">Textures</button>
+            <button type="button" data-surface="colors" title="Colour the terrain from the active data layer">Layer colours</button>
+          </div>
+          <div class="group-note" id="surface-meta"></div>
+        </section>
         <section class="group legend-group">
           <div class="group-title">Legend</div>
           <div id="legend" class="legend"></div>

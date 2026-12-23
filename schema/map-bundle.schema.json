@@ -496,6 +496,92 @@
               "pattern": "^#[0-9a-fA-F]{6}$"
             }
           }
+        },
+        "textures": {
+          "type": "object",
+          "required": [
+            "albedo",
+            "blend",
+            "counts",
+            "blendTexelsPerCell",
+            "tileRepeat",
+            "layers"
+          ],
+          "properties": {
+            "albedo": {
+              "type": "string"
+            },
+            "blend": {
+              "type": "string"
+            },
+            "counts": {
+              "type": "object",
+              "required": [
+                "layers",
+                "size",
+                "blendWidth",
+                "blendHeight",
+                "usedLayers"
+              ],
+              "properties": {
+                "layers": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "blendWidth": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "blendHeight": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "usedLayers": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "blendTexelsPerCell": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tileRepeat": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "layers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "index",
+                  "group",
+                  "label",
+                  "source"
+                ],
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "group": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

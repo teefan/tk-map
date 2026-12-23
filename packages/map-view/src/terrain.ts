@@ -4,9 +4,14 @@ import { gridToWorldX, gridToWorldZ } from './hexmath';
 
 /**
  * 3D terrain meshes from the bundle's `terrain/meshes.bin` ("TKTR" v1, see docs/bundle-format.md).
- * Each chunk is a quantized triangle mesh in grid space + baked display-space normals; colours
- * are filled per vertex from the active categorical hex layer (hex lookup by the vertex's grid cell),
- * so the renderer only ever draws what the bundle data says.
+ * Each chunk is a quantized triangle mesh in grid space + baked display-space normals.
+ *
+ * Colouring has two surfaces:
+ *  - 'colors'   per-vertex colours from the active categorical hex layer (ground / climate / attrition)
+ *  - 'textured' game base-colour texture array selected per texel through the layer-index raster
+ *               (`terrain/textures/blend.bin`), world-space projected in a custom shader; vertex
+ *               colours become a selection highlight/dim mask. Water (sea + river) chunks always
+ *               use the categorical palette colours.
  */
 
 export const TERRAIN_MESHES_MAGIC = 'TKTR';
@@ -17,12 +22,29 @@ export const MESH_KIND_LAND = 0;
 export const MESH_KIND_SEA = 1;
 export const MESH_KIND_WATER = 2;
 
+export const TERRAIN_ALBEDO_MAGIC = 'TKTA';
+export const TERRAIN_BLEND_MAGIC = 'TKTB';
+export const TERRAIN_ALBEDO_HEADER_SIZE = 32;
+export const TERRAIN_BLEND_HEADER_SIZE = 16;
+
+export type TerrainSurface = 'colors' | 'textured';
+
 export interface TerrainChunk {
   mesh: THREE.Mesh;
   kind: number;
   /** Hex index (row * width + col) for every vertex, clamped to the grid. */
   hexOf: Int32Array;
   colorAttr: THREE.BufferAttribute;
+}
+
+export interface TerrainTextureBundle {
+  albedo: THREE.DataArrayTexture;
+  blend: THREE.DataTexture;
+  layers: number;
+  size: number;
+  blendWidth: number;
+  blendHeight: number;
+  tileRepeat: number;
 }
 
 export interface TerrainLayer {
@@ -37,38 +59,123 @@ export interface TerrainLayer {
   gridWidth: number;
   gridHeight: number;
   buckets: { land: number; sea: number; water: number };
+  landPlainMaterial: THREE.MeshStandardMaterial;
+  landTexturedMaterial: THREE.MeshStandardMaterial | null;
+  seaMaterial: THREE.MeshStandardMaterial;
+  waterMaterial: THREE.MeshStandardMaterial;
+  textures: TerrainTextureBundle | null;
 }
 
 export interface TerrainLoadOptions {
-  onProgress?: (loadedBytes: number, totalBytes: number) => void;
+  /** Max anisotropy for the texture array (from the renderer). */
+  anisotropy?: number;
+}
+
+async function fetchBuffer(url: string, label: string): Promise<ArrayBuffer> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Failed to load ${label} (HTTP ${res.status})`);
+  return res.arrayBuffer();
+}
+
+async function loadTerrainTextures(bundle: Bundle, anisotropy: number): Promise<TerrainTextureBundle> {
+  const t = bundle.manifest.terrain!;
+  const tx = t.textures!;
+  const base = new URL(bundle.baseUrl, window.location.href);
+  const [albedoBuf, blendBuf] = await Promise.all([
+    fetchBuffer(new URL(tx.albedo, base).href, tx.albedo),
+    fetchBuffer(new URL(tx.blend, base).href, tx.blend),
+  ]);
+
+  // ----- albedo texture array ("TKTA")
+  const av = new DataView(albedoBuf);
+  const amagic = String.fromCharCode(av.getUint8(0), av.getUint8(1), av.getUint8(2), av.getUint8(3));
+  if (amagic !== TERRAIN_ALBEDO_MAGIC) throw new Error(`${tx.albedo} has bad magic "${amagic}"`);
+  if (av.getUint16(4, true) !== 1) throw new Error(`Unsupported ${tx.albedo} version ${av.getUint16(4, true)}`);
+  const ahdr = av.getUint16(6, true);
+  const layerCount = av.getUint32(8, true);
+  const size = av.getUint32(12, true);
+  const channels = av.getUint8(16);
+  if (ahdr !== TERRAIN_ALBEDO_HEADER_SIZE || channels !== 4) throw new Error(`${tx.albedo}: unexpected header`);
+  if (albedoBuf.byteLength < ahdr + layerCount * size * size * 4) throw new Error(`${tx.albedo}: truncated`);
+  const layerData = new Uint8Array(albedoBuf, ahdr, layerCount * size * size * 4);
+  const albedo = new THREE.DataArrayTexture(layerData, size, size, layerCount);
+  albedo.format = THREE.RGBAFormat;
+  albedo.type = THREE.UnsignedByteType;
+  albedo.colorSpace = THREE.SRGBColorSpace;
+  albedo.wrapS = THREE.RepeatWrapping;
+  albedo.wrapT = THREE.RepeatWrapping;
+  albedo.magFilter = THREE.LinearFilter;
+  albedo.minFilter = THREE.LinearMipmapLinearFilter;
+  albedo.generateMipmaps = true;
+  albedo.anisotropy = anisotropy;
+  albedo.needsUpdate = true;
+
+  // ----- per-texel layer-index raster ("TKTB", R8, row 0 = south)
+  const bv = new DataView(blendBuf);
+  const bmagic = String.fromCharCode(bv.getUint8(0), bv.getUint8(1), bv.getUint8(2), bv.getUint8(3));
+  if (bmagic !== TERRAIN_BLEND_MAGIC) throw new Error(`${tx.blend} has bad magic "${bmagic}"`);
+  if (bv.getUint16(4, true) !== 1) throw new Error(`Unsupported ${tx.blend} version ${bv.getUint16(4, true)}`);
+  const bhdr = bv.getUint16(6, true);
+  const bw = bv.getUint32(8, true);
+  const bh = bv.getUint32(12, true);
+  if (bhdr !== TERRAIN_BLEND_HEADER_SIZE || blendBuf.byteLength < bhdr + bw * bh) throw new Error(`${tx.blend}: unexpected header or truncated`);
+  const blendData = new Uint8Array(blendBuf, bhdr, bw * bh);
+  const blend = new THREE.DataTexture(blendData, bw, bh, THREE.RedFormat, THREE.UnsignedByteType);
+  blend.minFilter = THREE.NearestFilter;
+  blend.magFilter = THREE.NearestFilter;
+  blend.generateMipmaps = false;
+  blend.wrapS = THREE.ClampToEdgeWrapping;
+  blend.wrapT = THREE.ClampToEdgeWrapping;
+  blend.unpackAlignment = 1;
+  blend.flipY = false;
+  blend.colorSpace = THREE.NoColorSpace;
+  blend.needsUpdate = true;
+
+  return { albedo, blend, layers: layerCount, size, blendWidth: bw, blendHeight: bh, tileRepeat: tx.tileRepeat };
+}
+
+function makeTexturedLandMaterial(bundle: Bundle, textures: TerrainTextureBundle): THREE.MeshStandardMaterial {
+  const g = bundle.manifest.grid;
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.93, metalness: 0.0, vertexColors: true });
+  mat.name = 'terrain-land-textured';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTerrainAlbedo = { value: textures.albedo };
+    shader.uniforms.uTerrainBlend = { value: textures.blend };
+    shader.uniforms.uTerrainGrid = { value: new THREE.Vector4(bundle.width, bundle.height, g.colSpacing, g.rowSpacing) };
+    shader.uniforms.uTerrainTileFreq = { value: 1 / textures.tileRepeat };
+    shader.uniforms.uTerrainBrightness = { value: 1.4 };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vTerrainWorldPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vTerrainWorldPos;
+        uniform sampler2DArray uTerrainAlbedo;
+        uniform sampler2D uTerrainBlend;
+        uniform vec4 uTerrainGrid; // width, height, colSpacing, rowSpacing
+        uniform float uTerrainTileFreq;
+        uniform float uTerrainBrightness;`)
+      .replace('#include <color_fragment>', `{
+          vec2 gridUv = vec2(
+            (vTerrainWorldPos.x / uTerrainGrid.z + uTerrainGrid.x * 0.5) / uTerrainGrid.x,
+            (uTerrainGrid.y * 0.5 - vTerrainWorldPos.z / uTerrainGrid.w) / uTerrainGrid.y
+          );
+          float layerIdx = floor(texture2D(uTerrainBlend, gridUv).r * 255.0 + 0.5);
+          vec2 tileUv = vec2(vTerrainWorldPos.x, -vTerrainWorldPos.z) * uTerrainTileFreq;
+          vec3 albedo = texture(uTerrainAlbedo, vec3(tileUv, layerIdx)).rgb;
+          diffuseColor.rgb *= albedo * uTerrainBrightness;
+        }
+        #include <color_fragment>`);
+  };
+  mat.customProgramCacheKey = () => 'tk-terrain-textured';
+  return mat;
 }
 
 export async function loadTerrain(bundle: Bundle, opts: TerrainLoadOptions = {}): Promise<TerrainLayer> {
   const t = bundle.manifest.terrain;
   if (!t) throw new Error('This bundle has no terrain block in manifest.json');
   const url = new URL(t.data, new URL(bundle.baseUrl, window.location.href)).href;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Failed to load ${t.data} (HTTP ${res.status})`);
-  let ab: ArrayBuffer;
-  if (res.body && opts.onProgress) {
-    const total = Number(res.headers.get('Content-Length')) || 0;
-    const reader = res.body.getReader();
-    const parts: Uint8Array[] = [];
-    let loaded = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      parts.push(value);
-      loaded += value.byteLength;
-      opts.onProgress(loaded, total);
-    }
-    const out = new Uint8Array(loaded);
-    let off = 0;
-    for (const p of parts) { out.set(p, off); off += p.byteLength; }
-    ab = out.buffer;
-  } else {
-    ab = await res.arrayBuffer();
-  }
+  const ab = await fetchBuffer(url, t.data);
   const dv = new DataView(ab);
   const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
   if (magic !== TERRAIN_MESHES_MAGIC) throw new Error(`terrain/meshes.bin has bad magic "${magic}"`);
@@ -90,13 +197,20 @@ export async function loadTerrain(bundle: Bundle, opts: TerrainLoadOptions = {})
   const grid = bundle.manifest.grid;
   const W = bundle.width, H = bundle.height;
 
-  const landMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0.0 });
-  landMat.name = 'terrain-land';
-  const seaMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.46, metalness: 0.08 });
-  seaMat.name = 'terrain-sea';
-  const waterMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.06 });
-  waterMat.name = 'terrain-water';
-  const materials = [landMat, seaMat, waterMat];
+  const landPlainMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0.0 });
+  landPlainMaterial.name = 'terrain-land';
+  const seaMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.46, metalness: 0.08 });
+  seaMaterial.name = 'terrain-sea';
+  const waterMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.06 });
+  waterMaterial.name = 'terrain-water';
+
+  let textures: TerrainTextureBundle | null = null;
+  let landTexturedMaterial: THREE.MeshStandardMaterial | null = null;
+  if (t.textures) {
+    textures = await loadTerrainTextures(bundle, opts.anisotropy ?? 1);
+    landTexturedMaterial = makeTexturedLandMaterial(bundle, textures);
+  }
+  const materials = [landPlainMaterial, seaMaterial, waterMaterial];
 
   const group = new THREE.Group();
   group.name = 'terrain';
@@ -153,7 +267,7 @@ export async function loadTerrain(bundle: Bundle, opts: TerrainLoadOptions = {})
     geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     geometry.computeBoundingSphere();
 
-    const mesh = new THREE.Mesh(geometry, materials[kind] ?? landMat);
+    const mesh = new THREE.Mesh(geometry, materials[kind] ?? landPlainMaterial);
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
     mesh.name = `terrain:${kind}:${mi}`;
@@ -170,40 +284,85 @@ export async function loadTerrain(bundle: Bundle, opts: TerrainLoadOptions = {})
     group, chunks, vertexCount: totalVerts, triangleCount: totalIndices / 3, seaLevel, heightMin, heightMax,
     heightScale: t.render.heightScale, gridWidth, gridHeight,
     buckets: { land: landCount, sea: seaCount, water: waterCount },
+    landPlainMaterial, landTexturedMaterial, seaMaterial, waterMaterial, textures,
   };
 }
 
-/** Recolours every terrain vertex from the active categorical layer (+ selected-region highlight). */
+/** Switches land chunks between the textured material and plain vertex colours. */
+export function applyTerrainSurfaceMaterials(layer: TerrainLayer, surface: TerrainSurface): void {
+  const useTex = surface === 'textured' && layer.landTexturedMaterial !== null;
+  for (const chunk of layer.chunks) {
+    if (chunk.kind === MESH_KIND_LAND) chunk.mesh.material = useTex ? layer.landTexturedMaterial! : layer.landPlainMaterial;
+  }
+}
+
+/**
+ * Recolours every terrain vertex.
+ *  - surface 'colors': palette colour of the active categorical layer (+ selected-region highlight)
+ *  - surface 'textured': land vertices become a highlight mask (white = neutral, dimmed = not selected,
+ *    warm bright = selected region); water chunks keep the palette colours.
+ */
 export function setTerrainColors(
   layer: TerrainLayer,
   bundle: Bundle,
   field: 'ground' | 'climate' | 'attrition',
   palette: PaletteEntry[],
   selectedRegion: number,
+  surface: TerrainSurface = 'colors',
 ): void {
   const lut = new Float32Array(256 * 3);
   const none = new THREE.Color('#2a3340');
   for (let i = 0; i < 256; i++) { lut[i * 3] = none.r; lut[i * 3 + 1] = none.g; lut[i * 3 + 2] = none.b; }
-  const tmp = new THREE.Color();
-  for (const entry of palette) {
-    if (entry.value < 0 || entry.value > 255) continue;
-    tmp.set(entry.color);
-    lut[entry.value * 3] = tmp.r;
-    lut[entry.value * 3 + 1] = tmp.g;
-    lut[entry.value * 3 + 2] = tmp.b;
+  const fillLut = (target: Float32Array, entries: PaletteEntry[]) => {
+    const tmp = new THREE.Color();
+    for (const entry of entries) {
+      if (entry.value < 0 || entry.value > 255) continue;
+      tmp.set(entry.color);
+      target[entry.value * 3] = tmp.r;
+      target[entry.value * 3 + 1] = tmp.g;
+      target[entry.value * 3 + 2] = tmp.b;
+    }
+  };
+  fillLut(lut, palette);
+  const textured = surface === 'textured' && layer.landTexturedMaterial !== null;
+  // In textured mode the land uses the game albedo, so water keeps its physical ground-type colours.
+  let values = bundle[field];
+  let waterLut = lut;
+  if (textured) {
+    const gl = bundle.manifest.layers.find((l) => l.kind === 'hex-categorical' && l.field === 'ground');
+    if (gl && gl.kind === 'hex-categorical') {
+      values = bundle.ground;
+      waterLut = new Float32Array(256 * 3);
+      for (let i = 0; i < 256; i++) { waterLut[i * 3] = none.r; waterLut[i * 3 + 1] = none.g; waterLut[i * 3 + 2] = none.b; }
+      fillLut(waterLut, gl.palette);
+    }
   }
-  const values = bundle[field];
   const region = bundle.region;
   const sel = selectedRegion >= 0;
   for (const chunk of layer.chunks) {
     const hexOf = chunk.hexOf;
     const col = chunk.colorAttr.array as Float32Array;
+    if (textured && chunk.kind === MESH_KIND_LAND) {
+      // Highlight mask multiplied with the albedo texture in the shader.
+      if (!sel) {
+        for (let v = 0; v < hexOf.length * 3; v++) col[v] = 1;
+      } else {
+        for (let v = 0; v < hexOf.length; v++) {
+          const on = region[hexOf[v]] === selectedRegion;
+          const o = v * 3;
+          if (on) { col[o] = 1.22; col[o + 1] = 1.12; col[o + 2] = 0.9; }
+          else { col[o] = 0.42; col[o + 1] = 0.47; col[o + 2] = 0.56; }
+        }
+      }
+      chunk.colorAttr.needsUpdate = true;
+      continue;
+    }
     for (let v = 0; v < hexOf.length; v++) {
       const h = hexOf[v];
       const val = values[h];
       let r: number, g: number, b: number;
       if (val === 0xff) { r = none.r; g = none.g; b = none.b; }
-      else { r = lut[val * 3]; g = lut[val * 3 + 1]; b = lut[val * 3 + 2]; }
+      else { r = waterLut[val * 3]; g = waterLut[val * 3 + 1]; b = waterLut[val * 3 + 2]; }
       if (sel && region[h] === selectedRegion) {
         r = r + (1.0 - r) * 0.42;
         g = g + (0.96 - g) * 0.42;

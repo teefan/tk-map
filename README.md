@@ -6,16 +6,19 @@
 [![three.js](https://img.shields.io/badge/three.js-r188-f2c14e.svg)](https://threejs.org/)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.18-5fa04e.svg)](https://nodejs.org/)
 
-![TK Map — real 3D campaign terrain](docs/screenshots/terrain.png)
+![TK Map — textured 3D campaign terrain](docs/screenshots/terrain.png)
 
-Works on a real WebGL2 GPU at 60 fps with all 626,184 hexes pickable **and** the game's real 3D terrain
-(319 meshes · 3.85M vertices · 6.06M triangles) coloured live from the hex data layers.
+Works on a real WebGL2 GPU at 60 fps with all 626,184 hexes pickable **and** the game's real 3D campaign
+terrain (319 meshes · 3.85M vertices · 6.06M triangles) — textured with the game's own base-colour
+terrain layers via `global_blend.dds`.
 
-## Features (v0.2)
+## Features (v0.3)
 
 **Three base maps from the same bundle**
 - **Hex board** — 892 × 702 flat-top odd-q hex grid (626,184 instanced hex prisms), relief hint per hex, gaps, lighting, orbit/pan/zoom.
-- **Terrain 3D** — the actual campaign terrain meshes (`land_mesh_*` + `sea_mesh_*` tiles + 24 `river_*` water surfaces) loaded lazily on first click (~0.6 s), shaded with baked normals. Every vertex is coloured from the active categorical hex layer (ground types / climates / attritions) by its hex cell, and region selection highlights the terrain. Real elevation is sampled from an 892 × 702 heightfield for elevation read-outs, draped overlays, pins/labels, fly-to targets and ray picking.
+- **Terrain 3D** — the actual campaign terrain meshes (`land_mesh_*` + `sea_mesh_*` tiles + 24 `river_*` water surfaces) loaded lazily on first click (~1.5 s), shaded with baked normals. Real elevation is sampled from an 892 × 702 heightfield for elevation read-outs, draped overlays, pins/labels, fly-to targets and ray picking.
+  - **Textured surface (new in v0.3)** — the game's 32 base-colour terrain textures (albedo texture array) selected per ¼-hex texel by the game's own `global_blend.dds` layer-index raster (4 texels per hex cell, 3568 × 2808), world-space projected in a custom shader: sand in the Gobi, steppe in the north, farms in the Yellow River plain, lush forest in the south, rocky mountains. Water keeps the physical ground-type palette; regions highlight with a warm spotlight when selected.
+  - **Layer colours surface** — one click switches the terrain back to per-vertex palette colouring from the active categorical layer (ground types / climates / attritions), exactly like the hex board.
 - **Illustrated map** — the game's lookup-aligned paper-map raster (optional), with labels, picking and minimap intact.
 
 **Layers & overlays, straight from the hex data**
@@ -33,11 +36,11 @@ Works on a real WebGL2 GPU at 60 fps with all 626,184 hexes pickable **and** the
 
 ## Screenshots
 
-| Terrain — top view | Terrain — Chengdu close-up (draped rivers/roads/borders) |
+| Textured terrain — top view | Textured terrain — Chengdu close-up (selected region highlighted) |
 |---|---|
 | ![Terrain top](docs/screenshots/terrain-top.png) | ![Terrain close](docs/screenshots/terrain-close.png) |
-| **Climates layer on the 3D terrain** | **Hex board overview** |
-| ![Terrain climates](docs/screenshots/terrain-climate.png) | ![Hex overview](docs/screenshots/overview.png) |
+| **Layer-colour surface + Climates on the 3D terrain** | **Hex board overview** |
+| ![Terrain layers](docs/screenshots/terrain-layers.png) | ![Hex overview](docs/screenshots/overview.png) |
 | **Hover tooltip (with elevation)** | **Click-to-inspect region + hex** |
 | ![Hover](docs/screenshots/hover.png) | ![Selected](docs/screenshots/selected.png) |
 | **Climates base style (hex board)** | **Search &amp; province match** |
@@ -75,10 +78,14 @@ Optional illustrated-map rasters (from your own install, via RPFM — `files.ext
 ```
 terrain/campaigns/3k_dlc07_main_map/global_meshes/  → land_mesh_*.rigid_model_v2 + sea_mesh_*.rigid_model_v2  (295 files)
 terrain/campaigns/3k_dlc07_main_map/models/         → river_*.wsmodel.rigid_model_v2                           (24 files)
+terrain/campaigns/3k_dlc07_main_map/global_map/     → global_blend.dds + texture_arrays.xml                    (for textures)
+terrain/textures/campaign/default/                  → the contents (arid/, cold/, … 331 DDS; 32 base colours used)
 ```
 
-Extract those files (RPFM GUI or `files.extract`) to e.g. `~/.local/share/tk-master/work/terrain/3k_dlc07_main_map/global_meshes/`
-and `…/models/` (only `*.rigid_model_v2` is read; `.compressed_map`, `.wsmodel` and `height_patches/` are ignored).
+Extract those files (RPFM GUI or `files.extract`) to e.g. `~/.local/share/tk-master/work/terrain/3k_dlc07_main_map/`
+(`global_meshes/`, `models/`, `global_map/` and `textures/` = the contents of `campaign/default/`). Only `*.rigid_model_v2`, `global_blend.dds`,
+`texture_arrays.xml` and the 32 base-colour DDS files are read; `.compressed_map`, `.wsmodel` and
+`height_patches/` are ignored. Texture conversion needs **ImageMagick** (`magick`) on the build machine.
 
 Names, colours, provinces and AOI titles come from the game database through **RPFM 5.3.4** (the Flatpak build works on CPUs without GFNI):
 
@@ -98,6 +105,8 @@ npm run bundle:3k -- \
   --minimap ~/.local/share/tk-master/maps/src/3k_dlc07_main_map/minimap.webp \
   --terrain ~/.local/share/tk-master/work/terrain/3k_dlc07_main_map/global_meshes \
   --terrain ~/.local/share/tk-master/work/terrain/3k_dlc07_main_map/models \
+  --terrain-blend ~/.local/share/tk-master/work/terrain/3k_dlc07_main_map/global_map \
+  --terrain-textures ~/.local/share/tk-master/work/terrain/3k_dlc07_main_map/textures \
   --title "Total War: THREE KINGDOMS — China Campaign Map"
 ```
 
@@ -114,11 +123,16 @@ Bundle written to ~/.local/share/tk-master/maps/3k_dlc07_main_map
   raster/minimap.webp
   terrain/meshes.bin  80701.6 KB  (319 meshes, 3,854,736 verts, 6,060,175 tris)
   terrain/heights.bin 1223.0 KB  (892×702 elevation raster)
+  terrain/textures/albedo.bin 32768.0 KB  (32 layers × 512px RGBA, 28 used)
+  terrain/textures/blend.bin  9784.1 KB  (3568×2808 layer indices, 4 texels/cell)
 ```
 
 `--no-rpfm` builds offline with fallback names / generated region colours. `--rpfm ws://…` points at
 another RPFM server. `--terrain <dir>` is repeatable and optional; `--terrain-height-scale <n>`
 (vertical exaggeration, default `0.7` viewer units per world height unit) tunes the 3D relief.
+`--terrain-blend <dir>` + `--terrain-textures <dir>` add the game base-colour textures (optional);
+`--terrain-texture-size <n>` (default 512) and `--terrain-texture-repeat <n>` (default 12 world units
+per texture repeat) tune them. The whole bundle is ~132 MB locally (never committed).
 
 ### 2. Run the viewer
 
@@ -156,6 +170,7 @@ terrain.pack ──┘    RMV2 terrain + rivers      hexes.bin, *.json          
 - Computes settlements by connected-component clustering of town-slot hexes (`slot 0` = main settlement, `slot 1` = port): **201 settlements + 32 ports**.
 - `src/rmv2.ts` — reader for `.rigid_model_v2` terrain geometry (v7/v8): `TerrainTileMaterial` (id 101, Position16 vertices) for `land_mesh_*` / `sea_mesh_*`, and `WeightedMaterial` (vertex format 13 = CustomTerrain2) with pivot for `river_*.wsmodel` surfaces.
 - `src/terrain.ts` — terrain pipeline: loads 319 meshes, quantizes them into **`terrain/meshes.bin`** (u16 grid positions, i8 display-space normals, u16 indices; 78.8 MiB), computes **`terrain/heights.bin`** (per-hex visible surface height, river cut-outs interpolated from neighbours; 1.2 MB), detects sea level from the sea meshes (−1.03) and emits `manifest.terrain`.
+- `src/terrain-textures.ts` — parses `texture_arrays.xml` + 16-bit `global_blend.dds` (low byte = texture layer 0..31, high byte = climate), majority-downsamples the blend map to **`terrain/textures/blend.bin`** (3568 × 2808 R8, 4 texels/cell) and decodes the 32 base-colour DDS textures via ImageMagick into **`terrain/textures/albedo.bin`** (32 × 512² RGBA8 sRGB texture array, 32 MiB). Runs in ≈ 3 s.
 - Writes the bundle: `manifest.json` (grid + layer definitions + palettes), `hexes.bin` (9.2 MB SoA), JSON files, optional rasters & terrain. Terrain build takes ≈ 2.3 s for 295 + 24 meshes.
 - Run directly with Node's native TypeScript: `node packages/map-builder/src/index.ts --help`. `tsc --noEmit` clean.
 
@@ -165,13 +180,13 @@ terrain.pack ──┘    RMV2 terrain + rivers      hexes.bin, *.json          
 - `hexmath.ts` — flat-top odd-q hex math, continuous rectangular grid mapping (`gridToWorldX/Z`, `worldToGridX/Z`), picking, edge-mask popcount.
 - `hexboard.ts` — `InstancedMesh` of 626k hex prisms; per-instance height from relief, per-layer instance colours (linear LUT), selected-region warm highlight.
 - `edges.ts` — builds ribbon geometry from edge bitmasks (borders along shared hex edges; roads/rivers/trade as centre → midpoint → centre networks); configurable width & subdivision; flat hex-board version and (lazily) wider terrain-drapable version.
-- `terrain.ts` — decodes `terrain/meshes.bin` into 319 `BufferGeometry` chunks (land / sea / river materials, frustum culling, per-vertex colours) and recolours vertices from the active hex layer + selected region.
+- `terrain.ts` — decodes `terrain/meshes.bin` into 319 `BufferGeometry` chunks (land / sea / river materials, frustum culling), loads `albedo.bin` as a WebGL2 `DataArrayTexture` and `blend.bin` as an R8 nearest `DataTexture`, and injects the textured-terrain shader into a `MeshStandardMaterial` (`sampler2DArray` lookup per grid texel + planar world-space UVs). Also handles the palette surface, selection highlight masks and water colours.
 - `elevation.ts` — bilinear sampling of the heightfield, world height ↔ viewer Y.
 - `points.ts` — instanced 3D pins (cones for settlements/ports, octahedra for AOIs), re-placed per mode (hex relief or terrain heightfield).
 - `labels.ts` — HTML labels projected per camera change, priority-sorted and collision-culled; ports appear when zoomed in; duplicate AOI names removed.
 - `minimap.ts` — paints the hex data to an offscreen `ImageData` with the active palette, draws camera footprint/target/selection, handles jump/drag.
 - `viewer.ts` — scene/camera/OrbitControls/lights, manifest layer construction, lazy terrain loading, mode switching (hex / terrain / paper) with clear-colour water gaps, overlay draping, selection, camera tweens, height-aware hover picking, resize, render loop.
-- `main.ts` — panels (base styles, overlays, base map switch, legend), search index + keyboard navigation, inspector & tooltip rendering, URL `?bundle=` handling.
+- `main.ts` — panels (base styles, overlays, base map switch, terrain surface switch, legend), search index + keyboard navigation, inspector & tooltip rendering, URL `?bundle=` handling.
 
 **Bundle contract:** [docs/bundle-format.md](docs/bundle-format.md) and [schema/map-bundle.schema.json](schema/map-bundle.schema.json).
 
@@ -181,20 +196,21 @@ terrain.pack ──┘    RMV2 terrain + rivers      hexes.bin, *.json          
 
 Manjaro Linux (kernel 6.18) · i9-9900KF · 32 GB · RTX 2080 Ti · Node 25.2 · Chromium via Playwright (ANGLE OpenGL, 60 fps) · bundle built from the CAIME 3K template + live 3K DB via RPFM 5.3.4 Flatpak + `terrain.pack` meshes.
 
-- **Bundle**: 626,184 hexes; 279 regions (202 land / 77 sea); 30 AOIs; 201 settlements + 32 ports; 3D terrain **319 meshes** (170 land · 125 sea · 24 river) = **3,854,736 vertices / 6,060,175 triangles**; `terrain/meshes.bin` 78.8 MiB, `terrain/heights.bin` 1.2 MB (892 × 702, 19,339 river cut-out cells interpolated); terrain height range −4.13 … +11.21 world units (sea level −1.03).
+- **Bundle**: 626,184 hexes; 279 regions (202 land / 77 sea); 30 AOIs; 201 settlements + 32 ports; 3D terrain **319 meshes** (170 land · 125 sea · 24 river) = **3,854,736 vertices / 6,060,175 triangles**; `terrain/meshes.bin` 78.8 MiB, `terrain/heights.bin` 1.2 MB (892 × 702, 19,339 river cut-out cells interpolated); terrain height range −4.13 … +11.21 world units (sea level −1.03); terrain textures **32 base-colour layers** (512² RGBA array, 28 used by the blend map) + **3568 × 2808** layer-index blend raster (4 texels/cell); bundle 132 MB on disk.
 - **Calibration** (world → hex cells `gx = 1.5·x`, `gz = 1.5·z`): terrain vertex heights correlate with the game's own `camera_heightmap.png` at **r = 0.928**; land/sea classification agrees with the `map.hex` flags for **91 %** of vertices (residuals sit on the coastline). Terrain covers grid cells `0..892.65 × 0..703` — the full 892 × 702 map.
-- **Viewer**: hex board loads in **0.8 s**; Terrain 3D loads lazily on first click in **0.64 s** (cached afterwards); **60 fps** on the hex overview, terrain overview, terrain top view, terrain fly-to and after switching back; **0 console errors**.
-- **Interactions driven end-to-end in production build (`vite preview`)**: hover tooltip (`Linyuan · Hilly light forest · Subtropical climate · elev 4.0`), click-select (`hex 367, 329` + region card + elevation), Climates layer on hex board and terrain, search `anding` → 8 hits → fly to `Canluan` (Anding province), keyboard `chengdu` + Enter → `Chengdu` (Shu province) on terrain with draped roads/rivers/borders and region highlight, terrain top view, mode round-trip hex → terrain → hex → paper → terrain (cached), minimap footprint in all modes.
-- **Production build**: 620 KB JS (158 KB gzip) + 10.3 KB CSS, zero runtime dependencies beyond three.js.
+- **Viewer**: hex board loads in **0.8 s**; Terrain 3D (meshes + elevation + 42 MB textures) loads lazily on first click in **1.5 s** in the production build (cached afterwards); **60 fps** on the hex overview, textured terrain overview, textured terrain top view, textured terrain fly-to and after switching back; **0 console errors**.
+- **Interactions driven end-to-end in production build (`vite preview`)**: hover tooltip (`Linyuan · Hilly light forest · Subtropical climate · elev 4.0`), click-select with elevation, Climates layer on hex board and on the terrain's Layer-colours surface, Terrain surface switch Textures ↔ Layer colours, search `anding` → 8 hits → fly to `Canluan` (Anding province), keyboard `chengdu` + Enter → `Chengdu` (Shu province) on textured terrain with warm highlighted region and draped rivers/roads/borders, terrain top view, mode round-trip hex → terrain → hex → paper → terrain (cached), minimap footprint in all modes.
+- **Production build**: 625 KB JS (159 KB gzip) + 10.4 KB CSS, zero runtime dependencies beyond three.js.
 
 ---
 
 ## Roadmap
 
-Phase 2 — real terrain — shipped in **v0.2** (terrain meshes, elevation raster, draped overlays, lazy loader, schema + docs).
+- **v0.2 — real terrain**: terrain meshes (`TKTR`), elevation raster (`TKHG`), river surfaces, draped overlays, lazy loader.
+- **v0.3 — terrain textures**: `global_blend.dds` + 32 base-colour layers (`TKTA`/`TKTB`), textured shader with per-texel layer selection, Terrain surface switch, water palette, selection highlight.
 
 Next:
-- **Terrain textures** — `terrain.pack` ships 331 campaign terrain textures + `global_blend.dds` + `tile_list.bin` / `texture_arrays.xml`; blend them over the palette colouring for photoreal terrain.
+- **Terrain normal maps & seasonal masks** — 32 `normal_roughness_occlusion` maps + `snow/*` masks + `near/medium_detail` colour maps for extra close-up depth and seasonal variation.
 - **Tree scatter** — `fast.pack` → `campaign_maps/3k_main_map/display/trees/trees.campaign_tree_list`.
 - **More campaign maps** — 3K ships other chapter maps (`3k_dlc04`, `3k_dlc06`, `8p_main_map` in `terrain.pack` / `data.pack`); import via `map_data.esf`.
 - **DB enrichment** — faction ownership, resources, buildings, characters from the game database; richer region cards.

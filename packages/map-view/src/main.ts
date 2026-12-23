@@ -2,6 +2,7 @@ import './style.css';
 import { loadBundle } from './bundle';
 import { MapViewer, type HoverInfo, type Selection } from './viewer';
 import type { Bundle, CategoricalLayer, PaletteEntry, ViewMode } from './types';
+import type { TerrainSurface } from './terrain';
 import {
   FLAG_BEACH, FLAG_BRIDGE, FLAG_CLIFF, FLAG_IMPASSABLE, FLAG_SEA, FLAG_SPRAWL, NONE_U16,
 } from './types';
@@ -211,6 +212,7 @@ async function boot(): Promise<void> {
 
   const hasPaper = Boolean(m.raster?.overlay);
   const hasTerrain = Boolean(m.terrain);
+  const hasTex = Boolean(m.terrain?.textures);
   const modeEl = $('#mode-options');
   modeEl.innerHTML = `
     <button type="button" data-mode="hex" class="active" title="Abstract hex board (fastest, clearest data layers)">Hex board</button>
@@ -221,6 +223,27 @@ async function boot(): Promise<void> {
     if (!btn || btn.disabled) return;
     viewer.setMode(btn.dataset.mode as ViewMode);
   });
+
+  // ---- terrain surface switch (terrain bundles with base-colour textures)
+  const surfaceGroup = $('#surface-group');
+  const surfaceEl = $('#surface-options');
+  if (surfaceGroup && surfaceEl) {
+    if (hasTex) {
+      surfaceGroup.hidden = false;
+      if (m.terrain?.textures) {
+        const tx = m.terrain.textures;
+        $('#surface-meta').textContent = `${tx.counts.layers} game textures · ${tx.counts.size}px · blended per ${tx.blendTexelsPerCell}/cell`;
+      }
+      surfaceEl.addEventListener('click', (e) => {
+        const btn = (e.target as HTMLElement).closest('button[data-surface]') as HTMLButtonElement | null;
+        if (!btn) return;
+        viewer.setTerrainSurface(btn.dataset.surface as TerrainSurface);
+        $$('#surface-options button').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    } else {
+      surfaceGroup.hidden = true;
+    }
+  }
 
   // ---- stage buttons
   $('#btn-top').addEventListener('click', () => viewer.topView());
@@ -332,6 +355,7 @@ function emptyInspectorHtml(bundle: Bundle): string {
     <dt>Settlements</dt><dd>${m.counts.settlements} settlements · ${m.counts.ports} ports</dd>
     <dt>AOIs</dt><dd>${m.counts.areasOfInterest} painted areas</dd>
     ${m.terrain ? `<dt>3D terrain</dt><dd>${m.terrain.counts.meshes} meshes (${m.terrain.counts.landMeshes} land · ${m.terrain.counts.seaMeshes} sea · ${m.terrain.counts.waterMeshes} rivers) · ${m.terrain.counts.vertices.toLocaleString()} verts · ${m.terrain.counts.triangles.toLocaleString()} tris</dd>` : ''}
+    ${m.terrain?.textures ? `<dt>Terrain textures</dt><dd>${m.terrain.textures.counts.layers} game base-colour layers (${m.terrain.textures.counts.size}px, ${m.terrain.textures.counts.usedLayers} used) · blend ${m.terrain.textures.counts.blendWidth}×${m.terrain.textures.counts.blendHeight} · repeat ${m.terrain.textures.tileRepeat} world units</dd>` : ''}
     <dt>Template</dt><dd>${esc(m.source.hexFile)} (minor ${esc(m.source.hexMinorVersion)})</dd>
   </dl>`;
 }
